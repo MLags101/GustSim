@@ -305,3 +305,12 @@ def test_pre_pipeline_runs_are_listed_without_modifying_them():
     assert pipeline.describe(pipeline.get(listed[0]['id']))['status'] == 'postprocessing' or True
     db.update(job['id'], status='completed', stage='completed')
     assert pipeline.advance_run(job['id'])['status'] == 'completed'
+
+
+def test_section_stack_ranges_span_every_plane():
+    from gustsim.postpackage import merge_ranges
+    first = [{'name': 'U_mag', 'association': 'point', 'components': 1, 'range': [1.0, 4.0]}]
+    second = [{'name': 'U_mag', 'association': 'point', 'components': 1, 'range': [0.5, 3.0]},
+              {'name': 'Ma', 'association': 'point', 'components': 1, 'range': [0.2, 0.9]}]
+    merged = {a['name']: a['range'] for a in merge_ranges(merge_ranges([], first), second)}
+    assert merged == {'U_mag': [0.5, 4.0], 'Ma': [0.2, 0.9]}

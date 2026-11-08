@@ -398,3 +398,14 @@ The plan is in the session plan file.
 - Validation reports the blade-tip Mach. Supersonic rotors and more than one rotating region are rejected.
 - The `div(phiMRF,p)` scheme was added after the pinned-image smoke failed without it.
 - Added the golden `rotor_transonic`, the smoke flag `--compressible-rotor`, the gate `compressible_rotor_consistency` (not run), and the setup controls.
+
+**Phase 4: graphics (done)**
+- **Flowing lines.** Streamline dashes move at the solved local speed. They use the rakes' `IntegrationTime` and per-vertex RGBA (`src/viewer/effects.ts`, the `Viewport` prop `dashLayers`). The "Flowing lines" toggle sits next to the particles.
+- **Rim glow.** The `glow` flag on a layer sets opacity to (1 − |n·v|)². It is recomputed on every camera change and is on by default for shocks, vortices and noise clouds, with a toggle.
+- **Slice tools.** Sweep steps through a section stack on one colour range: `postpackage.merge_ranges` makes the stack range span every plane, and the slice uses the field's recommended range. "Face the slice" views a section from the side away from the body.
+- **Results card.** It is labelled "Not converged" and dimmed when the numerical checks did not pass. It shows a pressure/friction drag split and the free-stream Mach.
+- **Rotor placement.** "Place the centre in 3D" on the rotor card takes the next click on the model, using the picker's world position. A plain click moves the centre within the rotor plane; Shift uses the surface point.
+- **Not done:**
+  - Client-side arbitrary slicing: vtk.js cuts polydata only, and the volume export is an unstructured grid.
+  - A drag gizmo: click-to-place covers placement.
+  - A filled rotor-disk overlay: the existing rotor overlay already draws the disk, axis and spin.

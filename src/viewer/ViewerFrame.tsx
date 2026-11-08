@@ -1,4 +1,4 @@
-import { forwardRef, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Camera, Maximize2 } from 'lucide-react';
 import type { CameraPreset } from '../api/types';
 import { Viewport, type ViewportHandle } from './Viewport';
@@ -13,10 +13,13 @@ export const ViewerFrame = forwardRef<ViewportHandle, ViewportProps & {
   bounds?: number[][] | null; flow?: number[]; lift?: number[]; className?: string; children?: ReactNode; toolbar?: ReactNode;
   screenshotName?: string; onScreenshot?: (dataUrl: string) => Promise<string> | string; loading?: boolean; error?: string | null;
   presets?: Record<string, CameraPreset> | null;
-}>(function ViewerFrame({ bounds, flow, lift, className, children, toolbar, screenshotName = 'gustsim-view.png', onScreenshot, loading, error, presets, ...viewport }, ref) {
+  /** A camera the page asks for (e.g. looking along a slice normal); applied once per nonce. */
+  cameraOverride?: { camera: CameraPreset; nonce: number } | null;
+}>(function ViewerFrame({ bounds, flow, lift, className, children, toolbar, screenshotName = 'gustsim-view.png', onScreenshot, loading, error, presets, cameraOverride, ...viewport }, ref) {
   const theme = useViewerTheme();
   const inner = useRef<ViewportHandle | null>(null);
   const [request, setRequest] = useState<{ camera?: CameraPreset | null; fit?: boolean; nonce: number } | null>(null);
+  useEffect(() => { if (cameraOverride) setRequest({ camera: cameraOverride.camera, nonce: cameraOverride.nonce }); }, [cameraOverride?.nonce]);
   const [active, setActive] = useState<PresetName>('iso');
   const setRef = (handle: ViewportHandle | null) => {
     inner.current = handle;

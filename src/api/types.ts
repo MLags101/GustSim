@@ -92,7 +92,9 @@ export interface Forces {
   frames: { wind: { axes: Record<string, Vec3>; total: ForceBlock }; object: { axes: Record<string, Vec3>; total: ForceBlock; basis: string } };
   coefficients: Record<string, number | null>; lift_split: { front_n: number; rear_n: number; wheelbase_m: number; basis: string } | null;
   blockage: { ratio: number; method: string; cd_corrected: number | null; cl_corrected: number | null } | null;
-  reference: { area_m2: number; length_m: number; dynamic_pressure_pa: number; speed_m_s: number; density: number; confirmed: boolean };
+  reference: { area_m2: number; length_m: number; dynamic_pressure_pa: number; speed_m_s: number; density: number; confirmed: boolean;
+    /** Compressible runs: the free-stream state the coefficients refer to. */
+    mach?: number; regime?: string; pressure_pa?: number; temperature_k?: number; speed_of_sound_m_s?: number; altitude_m?: number | null };
   frontal_area_m2: number | null;
   parts: { name: string; group: string; patches: string[]; wind: Record<string, number>; object: Record<string, number>; cd_contribution: number | null; share_of_drag: number | null }[];
   parts_sum_check: { residual_fraction: number; ok: boolean; note: string } | null;

@@ -19,6 +19,7 @@ import { COLORMAPS, type ColormapId } from '../lib/colormaps';
 import { loadPolyData, arrayInfo } from './data';
 import { overlayGeometry, groundPlane, dimensionLines, orientedBoxes } from './overlays';
 import { tracksFromPolyData, playbackPlan, particlePositions } from './playback';
+import { baseColors, dashWavelength, writeDashes, writeGlow } from './effects';
 
 export interface ViewLayer {
   id: string;
@@ -36,13 +37,15 @@ export interface ViewLayer {
   ambient?: number;
   /** Hide this other layer once this one has loaded (an animated copy of the same surface). */
   replaces?: string;
+  /** Rim glow (iso-surfaces with normals): see-through face-on, outlined edge-on. */
+  glow?: boolean;
 }
 export interface GeometryView {
   scene: SceneData;
   selectedGroups?: number[];
   hiddenGroups?: number[];
   highlightGroups?: number[];
-  onPick?: (group: number, modifiers: { ctrl: boolean; shift: boolean }) => void;
+  onPick?: (group: number, modifiers: { ctrl: boolean; shift: boolean }, position: Vec3 | null) => void;
   opacity?: number;
   colors?: { neutral: number[]; selected: number[]; highlight: number[] };
   /** Column-major 4×4 preview transform (not applied to the stored geometry). */
@@ -83,6 +86,9 @@ interface Props {
   /** Particle size in CSS pixels and colour (RGB 0–1); chosen to contrast with the streamlines. */
   tracerSize?: number;
   tracerColor?: [number, number, number];
+  /** Streamline layers drawn as dashes flowing at the solved speed, and dashes per typical line. */
+  dashLayers?: string[] | null;
+  dashDensity?: number;
   label?: string;
   onLoading?: (loading: boolean) => void;
   onError?: (message: string | null) => void;
@@ -220,6 +226,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
         const state = { position: camera.getPosition(), focal_point: camera.getFocalPoint(), view_up: camera.getViewUp() } as CameraPreset;
         if (!handle.applyingSync) p.onCameraChange?.(state);
         updateAnchors(handle, p);
+        if (updateGlow(handle)) renderWindow.render();
       });
     };
     const cameraSubscription = renderer.getActiveCamera().onModified(emitCamera);
@@ -237,7 +244,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
         if (!hit) return;
         const modifiers = { ctrl: !!(event.controlKey || event.metaKey), shift: !!event.shiftKey };
         const p = latest.current;
-        if (hit.geometryGroup !== undefined) p.geometry?.onPick?.(hit.geometryGroup, modifiers);
+        if (hit.geometryGroup !== undefined) p.geometry?.onPick?.(hit.geometryGroup, modifiers, hit.position ?? null);
         else if (hit.result) p.onPickLayer?.(hit.result, modifiers);
       }).catch(() => undefined);
     });
@@ -546,6 +553,62 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     };
   }, [ready, loaded, tracerKey]);
 
+  // --- flowing streamline dashes ------------------------------------------------------------
+  const dashKey = JSON.stringify([props.dashLayers || [], props.dashDensity ?? 6]);
+  useEffect(() => {
+    const handle = scene.current;
+    const layerIds = props.dashLayers || [];
+    if (!handle || !layerIds.length) return;
+    const entries = layerIds.map((id) => handle.layers.get(id));
+    if (entries.some((entry) => !entry?.poly)) return;
+    const layers = new Map((latest.current.layers || []).map((l) => [l.id, l]));
+    const items: { entry: any; times: ArrayLike<number>; base: Uint8Array; rgba: Uint8Array; array: any }[] = [];
+    const durations: number[] = [];
+    for (const [k, entry] of entries.entries()) {
+      const times = entry.poly.getPointData().getArrayByName('IntegrationTime')?.getData();
+      const layer = layers.get(layerIds[k]);
+      if (!times || !layer) continue;
+      const lines = entry.poly.getLines().getData();
+      for (let i = 0; i < lines.length;) {
+        const count = lines[i];
+        if (count > 1) durations.push(Math.abs(times[lines[i + count]] - times[lines[i + 1]]));
+        i += count + 1;
+      }
+      const base = layerColors(entry, layer);
+      const rgba = new Uint8Array((base.length / 3) * 4);
+      items.push({ entry, times, base, rgba, array: directScalars(entry, '__dash', rgba) });
+      entry.actor.setForceTranslucent(true);
+    }
+    if (!items.length) return;
+    const wavelength = dashWavelength(durations, props.dashDensity ?? 6);
+    // As for particles: a typical streamline is replayed in six seconds of wall time.
+    const scale = (wavelength * (props.dashDensity ?? 6)) / 6;
+    const began = performance.now();
+    let frameId = 0;
+    const frame = (now: number) => {
+      if (scene.current !== handle) return;
+      const flowTime = ((now - began) / 1000) * scale;
+      for (const item of items) {
+        writeDashes(item.times, item.base, flowTime, wavelength, item.rgba);
+        item.array.modified(); item.entry.poly.modified();
+      }
+      handle.renderWindow.render();
+      frameId = requestAnimationFrame(frame);
+    };
+    frameId = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frameId);
+      if (scene.current !== handle) return;
+      // Restore the layers' own colouring.
+      const current = new Map((latest.current.layers || []).map((l) => [l.id, l]));
+      for (const id of layerIds) {
+        const layer = current.get(id);
+        if (layer && handle.layers.get(id)?.poly) applyLayer(handle, layer);
+      }
+      handle.renderWindow.render();
+    };
+  }, [ready, loaded, dashKey]);
+
   function onKeyDown(event: React.KeyboardEvent) {
     const handle = scene.current;
     if (!handle) return;
@@ -640,7 +703,9 @@ function applyLayer(handle: any, layer: ViewLayer) {
     mapper.setScalarVisibility(false);
     property.setColor(...(layer.color || [0.75, 0.79, 0.84]));
   }
-  property.setOpacity(layer.opacity ?? 1);
+  entry.glow = null;
+  if (layer.glow) applyGlow(entry, layer);
+  property.setOpacity(entry.glow ? 1 : layer.opacity ?? 1);
   property.setLineWidth(layer.lineWidth ?? 1);
   property.setEdgeVisibility(!!layer.edges);
   property.setEdgeColor(0.2, 0.25, 0.3);
@@ -650,17 +715,69 @@ function applyLayer(handle: any, layer: ViewLayer) {
   actor.setPickable(layer.pickable !== false);
   actor.setVisibility(layer.visible !== false);
   // Translucent iso-surfaces render after opaque surfaces.
-  actor.setForceTranslucent((layer.opacity ?? 1) < 1);
+  actor.setForceTranslucent((layer.opacity ?? 1) < 1 || !!entry.glow);
+  if (entry.glow) updateGlow(handle);
 }
 
-async function pick(handle: any, x: number, y: number): Promise<{ geometryGroup?: number; result?: ProbeResult } | null> {
+/** Per-point base colours of a layer: its colour map on `layer.field`, else its plain colour. */
+function layerColors(entry: any, layer: ViewLayer) {
+  const count = entry.poly.getNumberOfPoints();
+  const info = layer.field ? arrayInfo(entry.poly, layer.field) : null;
+  if (info && info.association !== 'cell' && entry.lut) {
+    const data = info.array.getData(), n = info.array.getNumberOfComponents(), rgb = [0, 0, 0];
+    return baseColors(count, (i) => {
+      const value = n > 1 ? Math.hypot(...Array.from({ length: n }, (_, c) => data[i * n + c])) : data[i];
+      entry.lut.getColor(value, rgb);
+      return rgb as [number, number, number];
+    });
+  }
+  return baseColors(count, layer.color || [0.75, 0.79, 0.84]);
+}
+
+function directScalars(entry: any, name: string, values: Uint8Array) {
+  const array = vtkDataArray.newInstance({ name, numberOfComponents: 4, values });
+  entry.poly.getPointData().removeArray(name);
+  entry.poly.getPointData().addArray(array);
+  entry.mapper.setScalarModeToUsePointFieldData();
+  entry.mapper.setColorByArrayName(name);
+  entry.mapper.setColorModeToDirectScalars();
+  entry.mapper.setScalarVisibility(true);
+  return array;
+}
+
+function applyGlow(entry: any, layer: ViewLayer) {
+  const normals = entry.poly.getPointData().getArrayByName('Normals')?.getData();
+  if (!normals) return;
+  const base = layerColors(entry, layer);
+  const rgba = new Uint8Array((base.length / 3) * 4);
+  entry.glow = { base, normals, rgba, array: directScalars(entry, '__glow', rgba), strength: Math.max(0.2, (layer.opacity ?? 1) / 0.55) };
+}
+
+/** Recompute rim-glow alpha for the current view direction. True when anything changed. */
+function updateGlow(handle: any) {
+  const view = handle.renderer.getActiveCamera().getDirectionOfProjection();
+  let changed = false;
+  for (const entry of handle.layers.values()) {
+    if (!entry.glow || !entry.poly) continue;
+    writeGlow(entry.glow.normals, entry.glow.base, view, entry.glow.rgba, entry.glow.strength);
+    entry.glow.array.modified();
+    entry.poly.modified();
+    changed = true;
+  }
+  return changed;
+}
+
+async function pick(handle: any, x: number, y: number): Promise<{ geometryGroup?: number; position?: Vec3 | null; result?: ProbeResult } | null> {
   const selections = await handle.selector.selectAsync(handle.renderer, x, y, x, y);
   const node = selections?.[0];
   if (!node) return null;
   const properties = node.getProperties();
   const prop = properties.prop;
   const cellId = properties.attributeID;
-  if (handle.geometry && prop === handle.geometry.actor) return { geometryGroup: handle.geometry.groups[cellId] };
+  if (handle.geometry && prop === handle.geometry.actor) {
+    // Picked point in model coordinates (the selector captures depth), for placing elements.
+    return { geometryGroup: handle.geometry.groups[cellId], position: properties.worldPosition ? (Array.from(properties.worldPosition) as Vec3) : null };
+  }
   for (const [layerId, entry] of handle.layers) {
     if (entry.actor !== prop || !entry.poly) continue;
     const layer = (scene_props(handle)?.layers || []).find((l: ViewLayer) => l.id === layerId);

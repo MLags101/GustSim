@@ -352,3 +352,21 @@ The Cd values come from short, coarse, laminar smoke runs that did not reach a s
 | `FOAM FATAL IO ERROR: Entry 'div(phiMRF,p)' not found` | With MRF and `transonic yes`, rhoSimpleFoam also convects pressure with the MRF-relative flux | Added `div(phiMRF,p) Gauss upwind` to the transonic schemes |
 
 The `compressible_rotor_consistency` gate (rhoSimpleFoam MRF within 3 % of simpleFoam MRF at low tip Mach) has an evaluator and has not been run.
+
+### Phase 4: graphics (2026-11-08)
+
+**Automated checks.**
+- Web: `tsc -b`, `eslint src`, `vitest run` (30 tests, including `src/viewer/effects.test.ts`) and `vite build`.
+- Backend: `test_results_package.py` passes, including the stack-range merge.
+
+**Browser check.** A real supersonic result (`smoke_linux.py --compressible supersonic` into a scratch data folder) was served by a local API with the built `dist/`. A Playwright script (Chromium, SwiftShader) clicked through the views and took screenshots, with no page errors. It covered:
+- the Shocks mode with and without glow;
+- flowing lines (the dash pattern moved between frames 0.7 s apart);
+- the Mach and schlieren slices with "Face the slice";
+- the slice sweep.
+
+**Defects found by looking at the screenshots and fixed:**
+- **Hidden slice.** "Face the slice" looked from behind the body, which hid the slice.
+- **Blank schlieren slice.** The slice range used the raw data range, which reaches 1,700 at the wall and the shock, so the schlieren slice was blank. It now uses the recommended range, 0–20.
+
+**Observed and not changed:** section resampling over polyhedral cells overshoots slightly (Mach −0.04 at the edge of a plane). The values are for display only; the loads use the solver's own integrals.

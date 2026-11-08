@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { PanelRightClose, PanelRightOpen, Pause, Play, Wind } from 'lucide-react';
+import { Crosshair, PanelRightClose, PanelRightOpen, Pause, Play, Wind } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { post } from '../../api/client';
 import { create } from 'zustand';
-import type { ArrayInfo, Forces, Layer, Manifest, Run } from '../../api/types';
+import type { ArrayInfo, CameraPreset, Forces, Layer, Manifest, Run } from '../../api/types';
 import { COLORMAPS, type ColormapId } from '../../lib/colormaps';
 import { formatQuantity, significant } from '../../lib/units';
 import { usePreferences } from '../../state/preferences';
@@ -26,6 +26,8 @@ export interface FlowState {
   /** Streamlines: orientation, which seed plane (null = all), line density 1–20, particles. */
   rakes: 'horizontal' | 'vertical'; plane: number | null; lines: number; animate: boolean; particles: number; particleSize: number;
   section: 'x' | 'y' | 'z'; sectionIndex: number; sectionField: string;
+  /** Streamlines drawn as dashes moving at the solved speed; rim glow on iso-surfaces. */
+  dashes?: boolean; glow?: boolean;
 }
 
 export const ARRAY_DEFAULT_MAP: Record<string, ColormapId> = { Cp: 'cool_to_warm', pressure_pa: 'cool_to_warm', Cf: 'rainbow', wall_shear_mag: 'rainbow', U_near_mag: 'rainbow', yPlus: 'viridis', U_mag: 'rainbow', Cpt: 'rainbow', sensitivity: 'advice', elevation_m: 'cool_to_warm', alpha_water: 'cool_to_warm',
@@ -128,8 +130,21 @@ function ResultsCard({ run, forces }: { run: Run; forces: Forces | null }) {
   if (drag != null && m.thrust_n == null) stats.push(['Drag', formatQuantity('force', drag, units.force)]);
   if (lift != null && m.thrust_n == null && m.pressure_drop_pa == null) stats.push(['Lift', formatQuantity('force', lift, units.force)]);
   if (!stats.length) return null;
-  return <FloatCard title="Results">
-    <div className="grid grid-cols-2 gap-x-3 gap-y-2">{stats.slice(0, 6).map(([label, value, help]) => <Stat key={label} label={label} value={value} help={help} />)}</div>
+  // How far to trust the numbers: a run whose numerical checks did not pass is shown as such.
+  const numerical = run.result?.numerical_status;
+  const unsettled = !!numerical && numerical !== 'checks_passed';
+  const wind = forces?.frames.wind.total;
+  const pressureDrag = wind?.pressure_n?.drag, frictionDrag = wind?.viscous_n?.drag;
+  const split = !rotor && pressureDrag != null && frictionDrag != null && Math.abs(pressureDrag) + Math.abs(frictionDrag) > 0
+    ? Math.abs(pressureDrag) / (Math.abs(pressureDrag) + Math.abs(frictionDrag)) : null;
+  const mach = forces?.reference.mach;
+  return <FloatCard title="Results" right={unsettled ? <span className="chip text-warning" title="The residual, balance or load-stability checks did not all pass; treat these values as indicative.">Not converged</span> : undefined}>
+    <div className={cx('grid grid-cols-2 gap-x-3 gap-y-2', unsettled && 'opacity-70')}>{stats.slice(0, 6).map(([label, value, help]) => <Stat key={label} label={label} value={value} help={help} />)}</div>
+    {split != null && <div className="space-y-1" aria-label="Drag split">
+      <div className="flex h-2 overflow-hidden rounded-full bg-surface-3"><div className="bg-accent" style={{ width: `${(split * 100).toFixed(1)}%` }} /><div className="flex-1 bg-coral/70" /></div>
+      <div className="flex justify-between text-[11px] text-muted"><span>Pressure {(split * 100).toFixed(0)} %</span><span>Friction {((1 - split) * 100).toFixed(0)} %</span></div>
+    </div>}
+    {mach != null && <p className="hint">Free stream Mach {significant(mach, 3)}{forces?.reference.altitude_m != null ? ` at ${significant(forces.reference.altitude_m, 4)} m (ISA)` : ''}; compressible, experimental.</p>}
   </FloatCard>;
 }
 
@@ -162,6 +177,8 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   useEffect(() => { setAnimation(null); setFrame(0); setPlaying(false); }, [manifest?.run_id]);
+  const [sweeping, setSweeping] = useState(false);
+  const [cameraOverride, setCameraOverride] = useState<{ camera: CameraPreset; nonce: number } | null>(null);
 
   const all = layersOf(manifest);
   const layers: Record<string, Layer> = Object.fromEntries(all.map((l) => [l.id, l]));
@@ -179,6 +196,29 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
   const stack = state.volume === 'section' ? stacks.find((s) => s.axis === state.section) || stacks[0] : undefined;
   const sectionIndex = stack?.items ? Math.min(state.sectionIndex < 0 ? Math.floor(stack.items.length / 2) : state.sectionIndex, stack.items.length - 1) : 0;
   const sectionItem = stack?.items?.[sectionIndex];
+  const stackSize = stack?.items?.length || 0;
+  // Sweep: step through the precomputed planes on one colour range (the stack's range).
+  useEffect(() => {
+    if (!sweeping || state.volume !== 'section' || stackSize < 2) return;
+    const timer = window.setInterval(() => set({ sectionIndex: (sectionIndex + 1) % stackSize }), 450);
+    return () => window.clearInterval(timer);
+  }, [sweeping, state.volume, stackSize, sectionIndex]);
+  useEffect(() => { if (state.volume !== 'section') setSweeping(false); }, [state.volume]);
+  function lookAlongSlice() {
+    const box = manifest?.bounds.model;
+    if (!box || !stack?.axis || !sectionItem) return;
+    const axis = ['x', 'y', 'z'].indexOf(stack.axis);
+    const center = box[0].map((v, i) => (v + box[1][i]) / 2) as [number, number, number];
+    center[axis] = sectionItem.position_m;
+    const size = Math.max(...box[1].map((v, i) => v - box[0][i]));
+    // Look from the side of the plane away from the body, so the model does not hide the slice.
+    const middle = (box[0][axis] + box[1][axis]) / 2;
+    const side = sectionItem.position_m < middle ? -1 : 1;
+    const position = [...center] as [number, number, number];
+    position[axis] += side * 3 * size;
+    const up: [number, number, number] = axis === 2 ? [0, 1, 0] : [0, 0, 1];
+    setCameraOverride({ camera: { position, focal_point: center, view_up: up }, nonce: Date.now() });
+  }
   const base = (path: string) => `/api/runs/${run.id}/files/${path}`;
   const animations = all.filter((l) => l.kind === 'animation' && l.frames);
   const animated = animations.find((l) => l.id === animation) || null;
@@ -207,7 +247,9 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
 
   const range = rangeFor(surfaceInfo, state, state.field) || [0, 1];
   const sectionInfo = stack?.arrays.find((a) => a.name === state.sectionField);
-  const sectionRange: [number, number] = state.sectionField === 'Cp' ? [-1, 1] : (sectionInfo?.range as [number, number]) || [0, 1];
+  // The recommended range when the field has one (schlieren, Mach, total pressure); a raw data range
+  // would be dominated by the wall and the shocks and wash the rest out.
+  const sectionRange: [number, number] = state.sectionField === 'Cp' ? [-1, 1] : (sectionInfo?.default_range as [number, number]) || (sectionInfo?.range as [number, number]) || [0, 1];
   const rakeRange = unionRange(rakes, 'U_mag') || [0, Math.max(1, manifest?.reference.speed_m_s || 1)*1.3];
   const vortex = state.volume === 'vortex' ? q.find((l) => l.id === state.vortex) || q[0] : undefined;
   const vortexRange = vortex ? unionRange([vortex], 'U_mag') : null;
@@ -225,10 +267,10 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
     if (surface?.url) out.push({ id: 'surface', url: base(surface.url), field: state.field, colormap: state.colormap, range, opacity: state.objectOpacity, pickable: true });
     if (state.friction && layers.friction_lines?.url) out.push({ id: 'friction', url: base(layers.friction_lines.url), color: theme.dark ? [0.95, 0.97, 1] : [0.12, 0.16, 0.22], lineWidth: 1, pickable: false, ambient: 1 });
     if (state.volume === 'cloud' && layers.pressure_cloud?.url) out.push({ id: 'cloud', url: base(layers.pressure_cloud.url), color: [0.86, 0.15, 0.2], opacity: state.cloudOpacity, pickable: false });
-    if (vortex?.url) out.push({ id: 'vortex', url: base(vortex.url), field: 'U_mag', colormap: 'rainbow', range: vortexRange, opacity: 0.85, pickable: false });
-    if (noiseLayer?.url) out.push({ id: 'noise', url: base(noiseLayer.url), color: [0.85, 0.11, 0.38], opacity: 0.35, pickable: false });
+    if (vortex?.url) out.push({ id: 'vortex', url: base(vortex.url), field: 'U_mag', colormap: 'rainbow', range: vortexRange, opacity: 0.85, pickable: false, glow: state.glow !== false });
+    if (noiseLayer?.url) out.push({ id: 'noise', url: base(noiseLayer.url), color: [0.85, 0.11, 0.38], opacity: 0.35, pickable: false, glow: state.glow !== false });
     if (water?.url) out.push({ id: 'water', url: base(water.url), field: 'elevation_m', colormap: 'cool_to_warm', range: waterRange, opacity: 0.9, pickable: true });
-    if (shock?.url) out.push({ id: 'shock', url: base(shock.url), field: 'Ma', colormap: 'mach', range: shockRange, opacity: 0.55, pickable: false });
+    if (shock?.url) out.push({ id: 'shock', url: base(shock.url), field: 'Ma', colormap: 'mach', range: shockRange, opacity: 0.55, pickable: false, glow: state.glow !== false });
     for (const rake of shownRakes) out.push({ id: rake.id, url: base(rake.url!), field: 'U_mag', colormap: 'rainbow', range: rakeRange, subsample, lineWidth: 1.5, pickable: false });
     if (sectionItem) out.push({ id: 'section', url: base(sectionItem.url), field: state.sectionField, colormap: ARRAY_DEFAULT_MAP[state.sectionField] || 'rainbow', range: sectionRange, pickable: true, opacity: 0.95 });
     if (animated?.url && animated.frames) {
@@ -256,10 +298,12 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
   const probeLayer = !state.probe ? null : animated?.frames ? { layerId: 'animation', field: animated.frames.array }
     : { layerId: sectionItem ? 'section' : legacy || !manifest ? 'legacy' : 'surface', field: sectionItem ? state.sectionField : state.field };
   const tracerLayers = state.animate && state.volume === 'streamlines' ? shownRakes.map((r) => r.id) : null;
+  const dashLayers = state.dashes && state.volume === 'streamlines' ? shownRakes.map((r) => r.id) : null;
 
   return <div className="absolute inset-0">
     <ViewerFrame ref={viewer} className="absolute inset-0" layers={viewLayers} bounds={manifest?.bounds.model} presets={manifest?.camera_presets} flow={flow} lift={lift}
       probeLayer={probeLayer} frames={frames} onProbe={setProbe} tracerLayers={tracerLayers} tracerDensity={state.particles} tracerSize={state.particleSize ?? 7}
+      dashLayers={dashLayers} cameraOverride={cameraOverride}
       tracerColor={theme.dark ? [1, 1, 1] : [0.07, 0.09, 0.15]}
       onLoading={setLoading} onError={setError} loading={loading} error={error}
       screenshotName={`${run.spec.name || 'gustsim'}-${state.field}.png`}
@@ -341,10 +385,11 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
             <Toggle label="All planes" checked={plane === null} onChange={(allPlanes) => set({ plane: allPlanes ? null : -1 })} />
             {plane !== null && rakes.length > 1 && <Slider label="Plane" min={0} max={rakes.length - 1} value={plane} onChange={(p) => set({ plane: p })} display={`${plane + 1} of ${rakes.length}`} />}
             <Slider label="Line density" min={1} max={20} value={state.lines} onChange={(lines) => set({ lines })} display={subsample === 1 ? 'every line' : `1 in ${subsample}`} />
+            <Toggle label="Flowing lines" checked={!!state.dashes} onChange={(dashes) => set({ dashes })} />
             <Toggle label="Animate particles" checked={state.animate} onChange={(animate) => set({ animate })} />
             {state.animate && <Slider label="Particles per line" min={2} max={40} value={state.particles} onChange={(particles) => set({ particles })} display={state.particles} />}
             {state.animate && <Slider label="Particle size" min={3} max={14} value={state.particleSize ?? 7} onChange={(particleSize) => set({ particleSize })} display={`${state.particleSize ?? 7} px`} />}
-            <p className="hint">Lines start upstream and follow the solved velocity. Particles replay the steady flow at its local speed; they are not a time-resolved simulation.</p>
+            <p className="hint">Lines start upstream and follow the solved velocity. Flowing lines and particles replay the steady flow at its local speed; they are not a time-resolved simulation.</p>
           </>}
           {state.volume === 'cloud' && <>
             <Slider label="Cloud opacity" min={0.15} max={1} step={0.05} value={state.cloudOpacity} onChange={(cloudOpacity) => set({ cloudOpacity })} display={`${Math.round(state.cloudOpacity * 100)} %`} />
@@ -354,10 +399,12 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
           </>}
           {state.volume === 'vortex' && <>
             <Segmented size="sm" label="Vortex level" value={vortex?.id || ''} onChange={(v) => set({ vortex: v })} options={q.map((l) => ({ value: l.id, label: `Q* ${l.iso?.normalized}` }))} />
-            <p className="hint">Q-criterion iso-surfaces coloured by velocity; a higher level shows only the strongest vortex cores.</p>
+            <Toggle label="Glow" checked={state.glow !== false} onChange={(glow) => set({ glow })} />
+            <p className="hint">Q-criterion iso-surfaces coloured by velocity; a higher level shows only the strongest vortex cores. Glow outlines the tubes where they are seen edge-on.</p>
           </>}
           {state.volume === 'noise' && <>
             <Segmented size="sm" label="Noise level" value={noiseLayer?.id || ''} onChange={(v) => set({ noise: v })} options={noise.map((l) => ({ value: l.id, label: `${l.iso?.value} dB` }))} />
+            <Toggle label="Glow" checked={state.glow !== false} onChange={(glow) => set({ glow })} />
             <p className="hint">Proudman estimate of where turbulence generates sound. A qualitative map, not an acoustic prediction.</p>
           </>}
           {state.volume === 'section' && stack && <>
@@ -368,11 +415,18 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
             <select className="input py-1.5 text-xs" aria-label="Slice field" value={state.sectionField} onChange={(e) => set({ sectionField: e.target.value })}>
               {stack.arrays.filter((a) => a.components === 1).map((a) => <option key={a.name} value={a.name}>{FIELD_NAMES[a.name] || a.label}</option>)}
             </select>
+            <div className="flex gap-2">
+              <button className="btn-secondary btn-sm" aria-label={sweeping ? 'Pause the slice sweep' : 'Sweep through the slices'} disabled={stackSize < 2} onClick={() => setSweeping(!sweeping)}>
+                {sweeping ? <Pause size={14} /> : <Play size={14} />}{sweeping ? 'Pause' : 'Sweep'}</button>
+              <button className="btn-secondary btn-sm" onClick={lookAlongSlice}><Crosshair size={14} />Face the slice</button>
+            </div>
+            <p className="hint">The sweep steps through the planes on one colour range, so colours compare from plane to plane.</p>
           </>}
           {state.volume === 'water' && <p className="hint">The air–water interface (water fraction 0.5), coloured by height.</p>}
           {state.volume === 'shocks' && <>
             <Segmented size="sm" label="Shock surface" value={shock?.id || ''} onChange={(v) => set({ shock: v })}
               options={shockLayers.map((l) => ({ value: l.id, label: l.id === 'sonic_surface' ? 'Sonic (Ma 1)' : `${Math.round((l.iso?.compression ?? 0)*100)} %` }))} />
+            <Toggle label="Glow" checked={state.glow !== false} onChange={(glow) => set({ glow })} />
             <p className="hint">Shocks drawn where the density rises above the free stream by the chosen amount, or the sonic surface where the flow crosses Mach 1. A display threshold, not a measured shock position; check the schlieren slice.</p>
           </>}
         </FloatCard>}

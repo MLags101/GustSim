@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, RotateCcw, RotateCw, Wand2 } from 'lucide-react';
+import { ArrowLeftRight, Crosshair, RotateCcw, RotateCw, Wand2 } from 'lucide-react';
 import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
 import { significant } from '../../lib/units';
@@ -104,6 +104,11 @@ export function RotorCard({ s }: { s: SetupState }) {
       <div className="mt-3 grid gap-3">
         <VectorField label="Rotation axis" value={intent.axis} onChange={(axis) => s.setIntent({ axis, axis_mode: 'manual' })} />
         <VectorField label="Rotation centre · m" value={intent.origin} onChange={(origin) => s.setIntent({ origin, axis_mode: 'manual' })} />
+        <div className="flex flex-wrap items-center gap-2">
+          <button className={s.placing === 'rotor_origin' ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} onClick={() => s.setPlacing(s.placing === 'rotor_origin' ? null : 'rotor_origin')}>
+            <Crosshair size={14} />{s.placing === 'rotor_origin' ? 'Click the hub in the 3D view…' : 'Place the centre in 3D'}</button>
+          <span className="hint">A click moves the centre within the rotor plane; Shift-click uses the clicked surface point.</span>
+        </div>
       </div>
     </details>
   </div>;

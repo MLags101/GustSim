@@ -15,6 +15,9 @@ inside GustSim's own case compiler, monitor and viewer. Each adapted module says
 | `backend/gustsim/postpackage.py` `shocks` | Density-isosurface shock view and its weak/standard/strong compressions (`ondemand.py`) |
 | `backend/gustsim/benchmarks.py` shock references | θ-β-M, Taylor–Maccoll and the outermost-compression shock-angle measurement (`examples/validation/supersonic.py`) |
 | `src/lib/colormaps.ts` `schlieren` | Grey schlieren rendering suggested in `docs/ROADMAP_COMPRESSIBLE.md` |
+| `src/viewer/effects.ts` | Flowing-dash streamlines and rim-glow iso-surfaces (`frontend/src/components/ResultViewer.tsx`), re-implemented per vertex for vtk.js |
+| `src/features/results/FlowTab.tsx` slice sweep, face-the-slice, drag split | Slice sweep on a common range, camera locked to the slice normal and the results panel's drag split (`ResultViewer.tsx`, `ResultsPanel.tsx`) |
+| `src/features/setup/RotorCard.tsx` place in 3D | Placing a rotor within its plane (`NewRunView.tsx` prop-disk dragging) |
 
 Slipstream is distributed under the MIT License:
 

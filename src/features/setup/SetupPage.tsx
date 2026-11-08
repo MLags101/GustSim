@@ -401,7 +401,18 @@ export default function SetupPage({ projectId }: { projectId: string }) {
   if (s.project.isError) return <EmptyState title="This setup was not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>;
   if (!s.workspace) return <div className="grid flex-1 place-items-center"><Spinner label="Opening the setup" /></div>;
   const flowVector = spec ? flowDirection(spec.flow.alpha_deg, spec.flow.beta_deg) : [1, 0, 0];
-  const pick = (group: number) => {
+  const pick = (group: number, modifiers: { shift: boolean }, position: Vec3 | null) => {
+    if (s.placing === 'rotor_origin' && intent) {
+      if (!position) { toast.error('Click on the model surface to place the rotor centre.'); return; }
+      // Move the centre within the rotor plane (its axial position is kept), like dragging a
+      // rotor across its own plane; Shift takes the picked surface point as it is.
+      const axis = intent.axis.map((v) => v / (Math.hypot(...intent.axis) || 1));
+      const along = position.reduce((sum, v, i) => sum + (v - intent.origin[i]) * axis[i], 0);
+      const origin = (modifiers.shift ? position : position.map((v, i) => v - along * axis[i])) as Vec3;
+      s.setIntent({ origin, axis_mode: 'manual' });
+      s.setPlacing(null);
+      return;
+    }
     const patch = geometry?.patches.find((p) => p.group === group);
     if (!patch || !intent) return;
     s.setIntent({ patches: intent.patches.includes(patch.name) ? intent.patches.filter((n) => n !== patch.name) : [...intent.patches, patch.name] });

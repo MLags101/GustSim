@@ -32,6 +32,20 @@ RAKE_SEEDS = 81
 ANIMATION_BUDGET_BYTES = 80*1024*1024
 
 
+def merge_ranges(known, more):
+    """Array descriptions over several layers: one range spanning all of them, so a stack of
+    section planes shares a colour scale (the viewer's slice sweep compares planes)."""
+    out = {(a['name'], a['association']): dict(a) for a in known}
+    for array in more:
+        key = (array['name'], array['association'])
+        if key not in out:
+            out[key] = dict(array)
+        elif array['range'] is not None:
+            current = out[key]['range']
+            out[key]['range'] = array['range'] if current is None else [min(current[0], array['range'][0]), max(current[1], array['range'][1])]
+    return list(out.values())
+
+
 def vtk():
     import vtkmodules.vtkCommonCore as core
     import vtkmodules.vtkCommonDataModel as data
@@ -632,7 +646,7 @@ class Package:
             others = [a for a in range(3) if a != axis]
             span = high - low
             scale = SECTION_LONGEST/max(span[others[0]], span[others[1]], 1e-12)
-            items = []
+            items, arrays = [], []
             for k, position in enumerate(positions):
                 dims = [1, 1, 1]
                 for a in others:
@@ -670,7 +684,7 @@ class Package:
                 self.write(poly, relative)
                 items.append({'index': k, 'position_m': position, 'path': relative, 'bytes': (self.out/relative).stat().st_size,
                               'cells': poly.GetNumberOfCells()})
-                arrays = self.describe(poly)
+                arrays = merge_ranges(arrays, self.describe(poly))
             if items:
                 made += len(items)
                 self.layers.append({'id': f'sections_{name}', 'kind': 'section_stack', 'axis': name, 'items': items,

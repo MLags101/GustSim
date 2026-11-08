@@ -198,6 +198,8 @@ export function useSetup(projectId: string) {
   const reviewNeeded = !!report?.findings.some((f) => f.status === 'review');
   const acknowledged = !reviewNeeded || (!!report?.configuration_id && workspace?.ack === report.configuration_id);
 
+  /** Click-to-place in the 3D view: the next click on the model sets this element's position. */
+  const [placing, setPlacing] = useState<'rotor_origin' | null>(null);
   function update(change: Partial<SetupWorkspace>) { setWorkspace((w) => (w ? { ...w, ...change } : w)); }
   function setIntent(change: Partial<Intent>) { setWorkspace((w) => (w && w.intent ? { ...w, intent: { ...w.intent, ...change } } : w)); }
   function setOverrides(change: Partial<Overrides>) { setWorkspace((w) => (w ? { ...w, overrides: { ...(w.overrides || {}), ...change } } : w)); }
@@ -245,7 +247,7 @@ export function useSetup(projectId: string) {
     return post(`/runs?kind=case`, spec);
   }
 
-  return { earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewKey, spec, specKey,
+  return { placing, setPlacing, earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewKey, spec, specKey,
     validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, caseOnly,
     refreshGeometry: () => api<Geometry>(`/geometry/${workspace?.geometry_id}`) };
 }
