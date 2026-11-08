@@ -181,7 +181,7 @@ At the user's direction, the "Deferred: anything compressible" line no longer st
 - One consistent ISA free stream. Slipstream kept ρ at 1.225 whatever the temperature.
 - Mach, temperature, total-pressure and schlieren fields.
 - Shock-cone refinement.
-- Two start-up fixes found on the pinned image: supersonic runs start from rest, and transonic runs have a temperature band.
+- Two numerics fixes found on the pinned image: supersonic runs use first-order reconstruction, since Slipstream's vanLeer failed on GustSim's snappyHexMesh meshes from every start tried; and transonic runs have a temperature band.
 
 The fixes matter because Slipstream's uniform supersonic start fails the same way on any second-order scheme (see `VALIDATION.md`).
 

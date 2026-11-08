@@ -382,6 +382,10 @@ class Compressible(Model):
     # the acoustic Courant limit of the adaptive time step.
     flow_throughs: float = Field(default=3, gt=0, le=50)
     max_courant: float = Field(default=0.4, gt=0, le=1)
+    # Supersonic reconstruction of the Kurganov flux. Second-order vanLeer failed on snappyHexMesh
+    # meshes on the pinned v2606 image every way it was tried (docs/VALIDATION.md); first order is
+    # stable and smears shocks over more cells.
+    reconstruction: Literal["upwind", "vanLeer"] = "upwind"
 
     @model_validator(mode="after")
     def resolve_atmosphere(self):

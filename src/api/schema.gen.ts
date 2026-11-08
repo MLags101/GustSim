@@ -1192,6 +1192,12 @@ export interface components {
              */
             pressure_pa: number;
             /**
+             * Reconstruction
+             * @default upwind
+             * @enum {string}
+             */
+            reconstruction: "upwind" | "vanLeer";
+            /**
              * Regime
              * @default transonic
              * @enum {string}

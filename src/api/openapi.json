@@ -433,6 +433,15 @@
       "title": "Pressure Pa",
       "type": "number"
      },
+     "reconstruction": {
+      "default": "upwind",
+      "enum": [
+       "upwind",
+       "vanLeer"
+      ],
+      "title": "Reconstruction",
+      "type": "string"
+     },
      "regime": {
       "default": "transonic",
       "enum": [

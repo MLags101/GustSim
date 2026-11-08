@@ -14,7 +14,9 @@ Courant limit of 0.4 for rhoCentralFoam. Differences, each deliberate:
   direction. Transonic faces use the freestreamVelocity / freestreamPressure / inletOutlet
   set of OpenFOAM's rhoSimpleFoam aerofoil tutorial. Supersonic faces are classified by the
   sign of U_inf . n: inflow faces fix p, T and U, outflow faces extrapolate (zeroGradient).
-- rhoCentralFoam uses sensibleInternalEnergy, as OpenFOAM's rhoCentralFoam tutorials do.
+- rhoCentralFoam uses sensibleInternalEnergy, as OpenFOAM's rhoCentralFoam tutorials do, and
+  first-order (upwind) reconstruction by default: vanLeer failed on snappyHexMesh meshes on the
+  pinned image from every start tried, including a fully developed flow (docs/VALIDATION.md).
 - The free stream is one (p, T) pair, from the ISA atmosphere or explicit values; density,
   viscosity (Sutherland by default) and the speed of sound are derived from it.
 - Supersonic meshes get a refinement cone along the Mach cone from the nose.
@@ -112,10 +114,13 @@ def field_entries(spec, boundary):
 
 def schemes(spec):
     if supersonic(spec):
+        # First-order (upwind) reconstruction by default: see models.Compressible.reconstruction.
+        rho, u, t = (('vanLeer', 'vanLeerV', 'vanLeer') if spec.compressible.reconstruction == 'vanLeer'
+                     else ('upwind', 'upwind', 'upwind'))
         return ('fluxScheme Kurganov;\nddtSchemes { default Euler; }\ngradSchemes { default Gauss linear; }\n'
                 'divSchemes { default none; div(tauMC) Gauss linear; div(phi,k) Gauss upwind; div(phi,omega) Gauss upwind; }\n'
                 'laplacianSchemes { default Gauss linear corrected; }\n'
-                'interpolationSchemes { default linear; reconstruct(rho) vanLeer; reconstruct(U) vanLeerV; reconstruct(T) vanLeer; }\n'
+                f'interpolationSchemes {{ default linear; reconstruct(rho) {rho}; reconstruct(U) {u}; reconstruct(T) {t}; }}\n'
                 'snGradSchemes { default corrected; }\nwallDist { method meshWave; }')
     return ('ddtSchemes { default steadyState; }\ngradSchemes { default cellLimited Gauss linear 1; }\n'
             'divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div(phi,h) bounded Gauss upwind; '
@@ -223,12 +228,10 @@ def prepare(spec, folder, boundaries):
         raise ValueError('Compressible cases do not support these boundary kinds: ' + ', '.join(unsupported))
     (folder/'constant'/'transportProperties').unlink(missing_ok=True)
     write(folder, 'constant/thermophysicalProperties', thermophysical(spec))
-    # Supersonic runs start from rest, with the free stream entering through the inflow faces like
-    # a wind tunnel starting up. A uniform free-stream start empties the region behind the body to
-    # near vacuum within microseconds, and vanLeer reconstruction then drives the internal energy
-    # negative (seen on the pinned v2606 image for every scheme variant tried; docs/VALIDATION.md).
-    initial = '(0 0 0)' if supersonic(spec) else vector(spec.flow.velocity())
-    fields = {'U': ('[0 1 -1 0 0 0 0]', initial, 'volVectorField'),
+    # A uniform free-stream start: with first-order reconstruction it reaches the free stream ahead
+    # of the body within half a flow-through and stays stable; a start from rest was slower and failed
+    # after one flow-through with vanLeer (docs/VALIDATION.md).
+    fields = {'U': ('[0 1 -1 0 0 0 0]', vector(spec.flow.velocity()), 'volVectorField'),
               'p': ('[1 -1 -2 0 0 0 0]', repr(c.pressure_pa), 'volScalarField'),
               'T': ('[0 0 0 1 0 0 0]', repr(c.temperature_k), 'volScalarField')}
     if spec.flow.turbulence != 'laminar':

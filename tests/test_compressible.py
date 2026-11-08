@@ -110,7 +110,7 @@ def test_supersonic_case_marches_in_time_with_a_shock_cone(tmp_path):
     case = foam.compile_case(spec, tmp_path)
     assert 'energy sensibleInternalEnergy' in (case/'constant/thermophysicalProperties').read_text()
     schemes = (case/'system/fvSchemes').read_text()
-    assert 'fluxScheme Kurganov;' in schemes and 'reconstruct(U) vanLeerV' in schemes
+    assert 'fluxScheme Kurganov;' in schemes and 'reconstruct(U) upwind' in schemes
     control = (case/'system/controlDict').read_text()
     assert 'application rhoCentralFoam;' in control and 'adjustTimeStep yes; maxCo 0.4;' in control
     assert 'writeControl adjustableRunTime' in control
@@ -124,13 +124,14 @@ def test_supersonic_case_marches_in_time_with_a_shock_cone(tmp_path):
     assert 'fields (U e)' in control or 'fields (U e k omega)' in control
 
 
-def test_supersonic_starts_from_rest_and_transonic_from_the_free_stream(tmp_path):
+def test_supersonic_reconstruction_is_first_order_unless_asked(tmp_path):
     spec, _ = preset('supersonic', mach=2.0, tier='basic')
-    case = foam.compile_case(spec, tmp_path/'supersonic')
-    assert 'internalField uniform (0 0 0);' in (case/'0/U').read_text()
-    transonic, _ = preset('transonic', mach=0.8, tier='basic')
-    case = foam.compile_case(transonic, tmp_path/'transonic')
+    case = foam.compile_case(spec, tmp_path/'upwind')
     assert 'internalField uniform (0 0 0);' not in (case/'0/U').read_text()
+    assert 'reconstruct(U) upwind;' in (case/'system/fvSchemes').read_text()
+    second = SimulationSpec.model_validate({**spec.model_dump(), 'compressible': {**spec.compressible.model_dump(), 'reconstruction': 'vanLeer'}})
+    case = foam.compile_case(second, tmp_path/'vanleer')
+    assert 'reconstruct(U) vanLeerV;' in (case/'system/fvSchemes').read_text()
 
 
 def test_supersonic_domain_is_compact_and_follows_the_mach_angle():

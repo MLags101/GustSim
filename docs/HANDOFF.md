@@ -373,7 +373,7 @@ The plan to inherit features from Slipstream (`OwenTWebb/slipstream`, MIT; see `
 - **Supersonic numerics.**
   - Faces are classified as inflow or outflow by U∞·n.
   - A refinement cone runs along the Mach cone, and the preset sizes a compact domain.
-  - The case starts from rest. A uniform start empties the base region and kills any second-order scheme on v2606.
+  - A uniform free-stream start with first-order (upwind) reconstruction. vanLeer failed on snappyHexMesh meshes on v2606 from every start tried; it stays available as `compressible.reconstruction: vanLeer` (see VALIDATION.md).
 - **Transonic numerics.** A `limitTemperature` band of 0.3–3 T∞ is applied.
 - **Results package.** It derives Ma, T, ρ, the isentropic p0/p0∞ and schlieren. It writes shock surfaces (6/12/25 % density rise and the sonic surface) and a p0/p0∞ = 0.98 loss surface in place of Cpt = 0.
 - **Forces.** `forces.reference` carries the free-stream state. There is no constant-CdA speed curve for compressible runs.

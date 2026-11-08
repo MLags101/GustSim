@@ -324,7 +324,7 @@ What changed is in `docs/HANDOFF.md`. This section records what was run.
 
 | Regime | Result | Package |
 |---|---|---|
-| Supersonic, Mach 2, 1.5 flow-throughs | completed, `termination: end_time`, Cd 0.645 | Shock surfaces at 6/12/25 % compression, sonic surface; Ma, T, ρ, p0/p0∞ and schlieren on the sections |
+| Supersonic, Mach 2, 1.5 flow-throughs | completed, `termination: end_time`, Cd 1.136 with the final defaults (first-order reconstruction, uniform start); 0.645 with the superseded start from rest, which had not cleared its start-up shock | Shock surfaces at 6/12/25 % compression, sonic surface; Ma, T, ρ, p0/p0∞ and schlieren on the sections |
 | Transonic, Mach 0.8, 400 iterations | completed, `termination: iteration_limit`, Cd 0.623 | Same layers |
 
 The Cd values come from short, coarse, laminar smoke runs that did not reach a settled state. They are not results.
@@ -333,7 +333,7 @@ The Cd values come from short, coarse, laminar smoke runs that did not reach a s
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| rhoCentralFoam stopped with a floating-point exception in the thermo update within 30 time steps (on 14 k and 1.2 M cells alike) | A uniform free-stream start empties the region behind the body to near vacuum (825 Pa, 62 K after microseconds), and any second-order reconstruction then drives the internal energy negative. vanLeer, vanAlbada, Minmod and limitedLinear all failed. Energy form, Sutherland vs constant transport, and slip walls made no difference. A first-order stage that switched to vanLeer after 20 % or 50 % of the run failed at the switch. | The supersonic case starts from rest: the free stream enters through the inflow faces, as a wind tunnel starts. That ran the full end time with every cell physical. Slipstream's templates have the same uniform start. |
+| rhoCentralFoam stopped with a floating-point exception in the thermo update within 30 time steps (on 14 k and 1.2 M cells alike) | vanLeer reconstruction drives the internal energy negative. The uniform start empties the base region to near vacuum (825 Pa, 62 K), and every second-order variant failed: vanLeer, vanAlbada, Minmod and limitedLinear. Energy form, Sutherland vs constant transport and slip walls made no difference. A start from rest ran 0.5 flow-throughs but failed after 0.96. vanLeer also failed within 2 steps when switched on after a first-order start of 0.2, 0.5 or 3 flow-throughs. | First-order (upwind) reconstruction from the uniform start. Over 3 flow-throughs (7,718 steps, 294 k cells, laminar) it was stable, the flow ahead of the body was the free stream (Mach 2.000, 288.1 K) from 0.5 flow-throughs on, and the drag changed 0.1 % between 2 and 3 flow-throughs (Cd about 1.11 on this coarse laminar mesh; not a validation). vanLeer remains as `compressible.reconstruction: vanLeer`. Slipstream's templates use vanLeer. |
 | rhoSimpleFoam stopped with the same exception at iteration 19–50 at Mach 0.8 | The first SIMPLE iterations from the uniform start drove T negative | A `limitTemperature` fvOption between 0.3 and 3 times T∞, far outside the physical range of a transonic flow. First-order momentum, `transonic no`, or stronger energy relaxation also worked, but each changes the solution. |
 | A failed solve said only "inspect logs/solve.log" | — | `failures.py` adds advice for known signatures; the floating-point exception advice fired here |
 

@@ -445,7 +445,7 @@ def solve(identifier,executor,root,spec,timeout):
             notes.append({'code':'numerics_profile','status':'info','detail':'Compressible solves start from the uniform free stream; the robust profile and potential-flow initialisation do not apply'})
         solver('solve')
         from .foam_compressible import supersonic, temperature_band
-        start=('started from rest, the free stream entering through the inflow faces' if supersonic(spec)
+        start=(f'{spec.compressible.reconstruction} reconstruction from a uniform free-stream start' if supersonic(spec)
                else 'temperature limited to %.4g–%.4g K (fvOptions limitTemperature)'%temperature_band(spec))
         notes.append({'code':'compressible','status':'info','detail':
             f"{application}, free-stream Mach {spec.mach():.3g} at {spec.compressible.pressure_pa:.6g} Pa and {spec.compressible.temperature_k:.5g} K; {start}. Experimental."})

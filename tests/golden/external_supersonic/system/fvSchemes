@@ -11,6 +11,6 @@ ddtSchemes { default Euler; }
 gradSchemes { default Gauss linear; }
 divSchemes { default none; div(tauMC) Gauss linear; div(phi,k) Gauss upwind; div(phi,omega) Gauss upwind; }
 laplacianSchemes { default Gauss linear corrected; }
-interpolationSchemes { default linear; reconstruct(rho) vanLeer; reconstruct(U) vanLeerV; reconstruct(T) vanLeer; }
+interpolationSchemes { default linear; reconstruct(rho) upwind; reconstruct(U) upwind; reconstruct(T) upwind; }
 snGradSchemes { default corrected; }
 wallDist { method meshWave; }
