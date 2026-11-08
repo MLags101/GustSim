@@ -38,7 +38,7 @@
    },
    "Batch": {
     "additionalProperties": false,
-    "description": "Several simulations from one base setup (AirShaper-style batch runs). Only whitelisted\npaths can vary, so a batch can never write arbitrary configuration.",
+    "description": "Several simulations from one base setup (AirShaper-style batch runs). Only whitelisted\npaths can vary, so a batch can never write arbitrary configuration. A mesh study refines\nthe base mesh level by level and needs no parameters.",
     "properties": {
      "acknowledge_review": {
       "default": false,
@@ -57,10 +57,21 @@
       "enum": [
        "sweep",
        "grid",
-       "variants"
+       "variants",
+       "mesh_study"
       ],
       "title": "Kind",
       "type": "string"
+     },
+     "mesh_study": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/MeshStudy"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "name": {
       "maxLength": 120,
@@ -1061,6 +1072,49 @@
      }
     },
     "title": "Mesh",
+    "type": "object"
+   },
+   "MeshStudy": {
+    "additionalProperties": false,
+    "description": "Mesh-independence study (mesh_study.py): each level multiplies the background cells by\n`ratio`; the study stops when `metric` changes by less than `tolerance` between the two\nfinest numerically converged levels, or after `max_levels` levels.",
+    "properties": {
+     "max_levels": {
+      "default": 3,
+      "maximum": 5.0,
+      "minimum": 2.0,
+      "title": "Max Levels",
+      "type": "integer"
+     },
+     "metric": {
+      "default": "auto",
+      "enum": [
+       "auto",
+       "cd",
+       "cl",
+       "drag_n",
+       "thrust_n",
+       "torque_nm",
+       "pressure_drop_pa"
+      ],
+      "title": "Metric",
+      "type": "string"
+     },
+     "ratio": {
+      "default": 1.4,
+      "maximum": 2.0,
+      "minimum": 1.2,
+      "title": "Ratio",
+      "type": "number"
+     },
+     "tolerance": {
+      "default": 0.02,
+      "exclusiveMinimum": 0.0,
+      "maximum": 0.5,
+      "title": "Tolerance",
+      "type": "number"
+     }
+    },
+    "title": "MeshStudy",
     "type": "object"
    },
    "Opening": {

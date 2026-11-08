@@ -242,13 +242,23 @@ export function useSetup(projectId: string) {
     return batch;
   }
 
+  /** A mesh-independence study: the base mesh refined level by level until the load settles. */
+  async function launchMeshStudy(name: string, settings: { ratio: number; max_levels: number; tolerance: number }): Promise<{ id: string }> {
+    if (!spec || !report) throw new Error('The setup is still being checked');
+    const body = { name, base: spec, kind: 'mesh_study', mesh_study: settings, tags: [], auto_review: true, acknowledge_review: reviewNeeded && acknowledged };
+    const batch = await post<{ id: string }>(`/batches?project_id=${encodeURIComponent(projectId)}`, body);
+    client.invalidateQueries({ queryKey: ['simulations'] });
+    client.invalidateQueries({ queryKey: ['batches'] });
+    return batch;
+  }
+
   async function caseOnly() {
     if (!spec) throw new Error('The setup is still being checked');
     return post(`/runs?kind=case`, spec);
   }
 
   return { placing, setPlacing, earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewKey, spec, specKey,
-    validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, caseOnly,
+    validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, launchMeshStudy, caseOnly,
     refreshGeometry: () => api<Geometry>(`/geometry/${workspace?.geometry_id}`) };
 }
 export type SetupState = ReturnType<typeof useSetup>;

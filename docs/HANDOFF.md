@@ -409,3 +409,14 @@ The plan is in the session plan file.
   - Client-side arbitrary slicing: vtk.js cuts polydata only, and the volume export is an unstructured grid.
   - A drag gizmo: click-to-place covers placement.
   - A filled rotor-disk overlay: the existing rotor overlay already draws the disk, axis and spin.
+
+**Phase 5: mesh-independence study (done)**
+- **The study.** It is batch kind `mesh_study` (`models.MeshStudy`, `batches.create_mesh_study`, `mesh_study.py`). Each level multiplies the background cells by a constant ratio, 1.4 by default, so every octree level refines with it; the tiers are not a constant-ratio family and are not used.
+- **Sequencing.** Levels run one after another. `pipeline.advance` calls `batches.advance_mesh_study` when a member finishes. A level is queued once, so restarts are safe.
+- **Verdict and GCI.**
+  - The study stops when the monitored load (Cd, thrust or pressure drop by default) changes by less than the tolerance between the two finest numerically converged levels, or when the levels run out.
+  - Unconverged levels are shown but excluded.
+  - Three levels give the observed order, the Richardson extrapolate and GCI (Celik et al. 2008, Fs = 1.25). Two levels, or oscillatory convergence, use the formal order 2 with Fs = 3.
+- **Gate evidence.** `measurements` feeds the existing `mesh_study` gate evaluator.
+- **Where it appears.** The batch dialog has a "Mesh-independence study" mode, the batch page a study card (verdict, metric against cells, GCI), and the MCP `gustsim_batch` accepts `kind: mesh_study`.
+- **Not run.** No real study has run on the worker. The controller, GCI and verdict are unit-tested (`tests/test_mesh_study.py`), including an exact second-order case.

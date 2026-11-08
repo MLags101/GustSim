@@ -18,6 +18,7 @@ inside GustSim's own case compiler, monitor and viewer. Each adapted module says
 | `src/viewer/effects.ts` | Flowing-dash streamlines and rim-glow iso-surfaces (`frontend/src/components/ResultViewer.tsx`), re-implemented per vertex for vtk.js |
 | `src/features/results/FlowTab.tsx` slice sweep, face-the-slice, drag split | Slice sweep on a common range, camera locked to the slice normal and the results panel's drag split (`ResultViewer.tsx`, `ResultsPanel.tsx`) |
 | `src/features/setup/RotorCard.tsx` place in 3D | Placing a rotor within its plane (`NewRunView.tsx` prop-disk dragging) |
+| `backend/gustsim/mesh_study.py` | Auto-stopping coarse-to-fine mesh sweep (`backend/app/mesh.py` `MeshSweepController`); GCI added from Celik et al. (2008) |
 
 Slipstream is distributed under the MIT License:
 

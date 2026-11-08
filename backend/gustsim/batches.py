@@ -56,7 +56,84 @@ def expand(batch: Batch):
     return out
 
 
+def level_spec(batch: Batch, level):
+    """The base configuration refined to `level` (1 = the base mesh): background cells times
+    ratio^(level-1); every octree level follows the background, so the mesh refines throughout."""
+    base = mesh_tiers.apply(batch.base)
+    ratio = batch.mesh_study.ratio**(level - 1)
+    data = base.model_dump(mode='json')
+    data['name'] = f'{batch.name} · mesh {level}'
+    data['mesh'].update(tier='custom', base_cells=max(4, int(round(base.mesh.base_cells*ratio))),
+                        max_cells=int(min(base.mesh.max_cells*ratio**3, max(mesh_tiers.memory_cells(), base.mesh.max_cells))))
+    return mesh_tiers.off_grid(SimulationSpec.model_validate(data))
+
+
+def create_mesh_study(batch: Batch, project_id=None):
+    """Create the study and its first level; later levels are queued by advance_mesh_study."""
+    spec = level_spec(batch, 1)
+    report = validation.validate(spec)
+    if not report['valid']:
+        raise ValueError('; '.join(report['errors']))
+    if any(f['status'] == 'review' for f in report['findings']) and not batch.acknowledge_review:
+        raise ValueError('The mesh study has setup findings to review; acknowledge them for the batch or configure it individually')
+    study_id = db.create_study(batch.name, batch.model_dump(mode='json'), kind='batch', definition_version=2)
+    queue_level(study_id, batch, 1, project_id)
+    return detail(study_id)
+
+
+def queue_level(study_id, batch, level, project_id=None):
+    spec = level_spec(batch, level)
+    report = validation.validate(spec)
+    plan = {'auto_review': batch.auto_review, 'study_id': study_id, 'label': f'mesh {level}', 'level': level,
+            'values': {'mesh.base_cells': spec.mesh.base_cells}, 'mesh_study': True,
+            'acknowledged_configuration_id': report['configuration_id'] if batch.acknowledge_review else None}
+    return pipeline.create(spec, plan=plan, project_id=project_id or spec.project_id, name=spec.name,
+                           tags=[*batch.tags, f'batch:{study_id[:8]}'])
+
+
+def study_members(study_id):
+    with db.connection() as c:
+        ids = [r[0] for r in c.execute("SELECT id FROM simulations WHERE json_extract(plan,'$.study_id')=? ORDER BY created", (study_id,))]
+    return [pipeline.get(i) for i in ids]
+
+
+def mesh_study_state(study_id, definition):
+    from . import mesh_study
+    batch = Batch.model_validate(definition)
+    settings = batch.mesh_study
+    metric = mesh_study.metric_for(batch.base, settings.metric)
+    members = []
+    for simulation in sorted(study_members(study_id), key=lambda s: s['plan'].get('level', 0)):
+        summary = simulation['summary']
+        members.append({'id': simulation['id'], 'level': simulation['plan'].get('level'), 'status': simulation['status'],
+                        'base_cells': (simulation['plan'].get('values') or {}).get('mesh.base_cells'),
+                        'cells': summary.get('cells'), 'value': (summary.get('headline') or {}).get(metric),
+                        'numerical': summary.get('numerical_status'),
+                        'converged': summary.get('numerical_status') == 'checks_passed'})
+    verdict = mesh_study.assess(members, settings.tolerance, settings.max_levels)
+    return {'metric': metric, 'label': mesh_study.METRIC_LABELS.get(metric, metric), 'settings': settings.model_dump(mode='json'),
+            'members': members, **verdict, 'measurements': mesh_study.measurements(members, metric, verdict['used'])}
+
+
+def advance_mesh_study(study_id):
+    """Queue the next level when the finished levels do not yet agree. Idempotent: a level is
+    queued once (its simulation records the level), so repeated calls after a restart are safe."""
+    with db.connection() as c:
+        row = c.execute('SELECT spec FROM studies WHERE id=?', (study_id,)).fetchone()
+    if row is None:
+        return None
+    definition = json.loads(row[0])
+    state = mesh_study_state(study_id, definition)
+    if state['state'] == 'continue':
+        level = max([m['level'] or 0 for m in state['members']] + [0]) + 1
+        queue_level(study_id, Batch.model_validate(definition), level)
+        state = mesh_study_state(study_id, definition)
+    return state
+
+
 def create(batch: Batch, project_id=None):
+    if batch.kind == 'mesh_study':
+        return create_mesh_study(batch, project_id)
     members = expand(batch)
     reports = []
     for label, _, spec in members:
@@ -100,9 +177,12 @@ def detail(study_id):
                       for m in members if m['headline'].get(metric) is not None]
             if points:
                 series.append({'x': path, 'y': metric, 'points': sorted(points, key=lambda p: (str(type(p['x'])), p['x']))})
-    return {'id': study_id, 'name': row['name'], 'kind': row['kind'], 'created': row['created'], 'definition': definition,
-            'members': members, 'series': series,
-            'shared_meshes': sorted({m['batch']['mesh_from'] for m in members if m['batch'].get('mesh_from')})}
+    out = {'id': study_id, 'name': row['name'], 'kind': row['kind'], 'created': row['created'], 'definition': definition,
+           'members': members, 'series': series,
+           'shared_meshes': sorted({m['batch']['mesh_from'] for m in members if m['batch'].get('mesh_from')})}
+    if definition.get('kind') == 'mesh_study':
+        out['mesh_study'] = mesh_study_state(study_id, definition)
+    return out
 
 
 def listing():

@@ -138,10 +138,13 @@ TOOLS = [
     _tool("gustsim_results", "Read the loads of a completed solve run (a simulation's results_run_id): forces and moments in the wind frame and the object (body) frame with pressure and viscous parts, coefficients and references, per-part loads, rotor thrust, torque, power and efficiency, the convergence verdict, and the evidence states. include_insights adds the rule-based insights (heuristics, never a status).", {
         "run_id": {"type": "string"}, "include_insights": {"type": "boolean"},
     }, ("run_id",)),
-    _tool("gustsim_batch", "Queue up to thirty simulations from one confirmed base spec. kind sweep varies one parameter, grid takes the product of several, and variants lists labelled overrides. Only these paths can vary: " + ", ".join(STUDY_PATHS) + ". A geometry_id variant must keep the base geometry's surface names and fit its domain. Members whose volume mesh would be identical (a speed or RPM sweep) share one mesh. Review findings on the base must be read and passed back with acknowledge_warnings true, which then acknowledges them for every member.", {
+    _tool("gustsim_batch", "Queue up to thirty simulations from one confirmed base spec. kind sweep varies one parameter, grid takes the product of several, and variants lists labelled overrides. Only these paths can vary: " + ", ".join(STUDY_PATHS) + ". A geometry_id variant must keep the base geometry's surface names and fit its domain. Members whose volume mesh would be identical (a speed or RPM sweep) share one mesh. kind mesh_study takes no parameters: it refines the base mesh level by level (background cells times ratio), queues each level after the previous finishes, stops when the load changes by less than the tolerance between the two finest converged levels, and reports the grid-convergence index. Review findings on the base must be read and passed back with acknowledge_warnings true, which then acknowledges them for every member.", {
         "name": {"type": "string"},
         "base": SPEC,
-        "kind": {"type": "string", "enum": ["sweep", "grid", "variants"]},
+        "kind": {"type": "string", "enum": ["sweep", "grid", "variants", "mesh_study"]},
+        "mesh_study": {"type": "object", "description": "kind mesh_study: ratio (1.2-2, background cells per level), max_levels (2-5), tolerance (fraction), metric (auto, cd, cl, drag_n, thrust_n, torque_nm, pressure_drop_pa).",
+                       "properties": {"ratio": {"type": "number"}, "max_levels": {"type": "integer"}, "tolerance": {"type": "number"},
+                                      "metric": {"type": "string"}}, "additionalProperties": False},
         "parameters": {"type": "array", "items": {"type": "object", "properties": {
             "path": {"type": "string", "enum": STUDY_PATHS},
             "values": {"type": "array", "items": {"type": ["number", "string"]}, "minItems": 1, "maxItems": 30}},
@@ -774,12 +777,14 @@ class Session:
                 out["note"] = "Some results documents are not built yet. The results package runs after the solve; wait for the simulation to complete."
         return out
 
-    def gustsim_batch(self, name, base, kind, parameters=None, variants=None, tags=None, acknowledge_warnings=False, auto_review=True):
+    def gustsim_batch(self, name, base, kind, parameters=None, variants=None, tags=None, acknowledge_warnings=False, auto_review=True, mesh_study=None):
         checked, blocked = self._ready(base, acknowledge_warnings)
         if blocked:
             return blocked
         body = {"name": name, "base": base, "kind": kind, "parameters": list(parameters or []), "variants": list(variants or []),
                 "tags": list(tags or []), "auto_review": bool(auto_review), "acknowledge_review": bool(acknowledge_warnings)}
+        if kind == "mesh_study":
+            body["mesh_study"] = mesh_study or {}
         reply = self.request("POST", "/api/batches", json_body=body, timeout=300)
         if not reply.ok:
             failure = _failure(reply)
@@ -795,6 +800,7 @@ class Session:
             counts[member["status"]] = counts.get(member["status"], 0) + 1
         return {"ok": True, "id": body.get("id"), "name": body.get("name"), "kind": body.get("kind"), "counts": counts,
                 "members": members, "series": body.get("series") or [], "shared_meshes": body.get("shared_meshes") or [],
+                "mesh_study": body.get("mesh_study"),
                 "next": "Members awaiting_review need gustsim_continue_simulation on the member that owns the shared mesh. "
                         "Compare completed members with gustsim_compare on their results_run_id."}
 

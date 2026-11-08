@@ -370,3 +370,15 @@ The `compressible_rotor_consistency` gate (rhoSimpleFoam MRF within 3 % of simpl
 - **Blank schlieren slice.** The slice range used the raw data range, which reaches 1,700 at the wall and the shock, so the schlieren slice was blank. It now uses the recommended range, 0–20.
 
 **Observed and not changed:** section resampling over polyhedral cells overshoots slightly (Mach −0.04 at the edge of a plane). The values are for display only; the loads use the solver's own integrals.
+
+### Phase 5: mesh-independence study (2026-11-08)
+
+`tests/test_mesh_study.py` checks the following, and web type-check, lint and unit tests pass:
+- The observed order and GCI on an exactly second-order sequence (p = 2, extrapolate 1.0).
+- The two-grid and oscillatory fall-backs.
+- The verdict excludes unconverged levels and stops on budget or failure.
+- Gate measurements are written.
+- Levels refine the background by a constant ratio.
+- A restart never queues a level twice.
+
+**No study has been run on the worker**: three sequential meshes and solves are an hours-long job, and the next real study should be recorded here.

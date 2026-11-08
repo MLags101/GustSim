@@ -582,20 +582,38 @@ class Variant(Model):
     overrides: dict[StudyPath, float | str] = Field(default_factory=dict)
 
 
+class MeshStudy(Model):
+    """Mesh-independence study (mesh_study.py): each level multiplies the background cells by
+    `ratio`; the study stops when `metric` changes by less than `tolerance` between the two
+    finest numerically converged levels, or after `max_levels` levels."""
+    ratio: float = Field(default=1.4, ge=1.2, le=2.0)
+    max_levels: int = Field(default=3, ge=2, le=5)
+    tolerance: float = Field(default=0.02, gt=0, le=0.5)
+    metric: Literal["auto", "cd", "cl", "drag_n", "thrust_n", "torque_nm", "pressure_drop_pa"] = "auto"
+
+
 class Batch(Model):
     """Several simulations from one base setup (AirShaper-style batch runs). Only whitelisted
-    paths can vary, so a batch can never write arbitrary configuration."""
+    paths can vary, so a batch can never write arbitrary configuration. A mesh study refines
+    the base mesh level by level and needs no parameters."""
     name: str = Field(min_length=1, max_length=120)
     base: SimulationSpec
-    kind: Literal["sweep", "grid", "variants"]
+    kind: Literal["sweep", "grid", "variants", "mesh_study"]
     parameters: list[StudyParameter] = Field(default_factory=list)
     variants: list[Variant] = Field(default_factory=list)
+    mesh_study: MeshStudy | None = None
     tags: list[str] = Field(default_factory=list, max_length=20)
     auto_review: bool = True
     acknowledge_review: bool = False
 
     @model_validator(mode="after")
     def shape(self):
+        if self.kind == "mesh_study":
+            if self.parameters or self.variants:
+                raise ValueError("A mesh study refines the base mesh; it takes no parameters or variants")
+            if self.mesh_study is None:
+                self.mesh_study = MeshStudy()
+            return self
         if self.kind == "variants":
             if not 1 <= len(self.variants) <= 30:
                 raise ValueError("Give one to thirty variants")

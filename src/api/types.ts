@@ -45,9 +45,18 @@ export type StudyPath = 'flow.speed' | 'flow.alpha_deg' | 'flow.beta_deg' | 'env
 export interface BatchSummary { id: string; name: string; created: number; kind: string }
 export interface BatchDetail {
   id: string; name: string; kind: string; created: number;
-  definition: { kind: 'sweep' | 'grid' | 'variants'; parameters: { path: StudyPath; values: (number | string)[] }[] };
+  definition: { kind: 'sweep' | 'grid' | 'variants' | 'mesh_study'; parameters: { path: StudyPath; values: (number | string)[] }[] };
   members: Simulation[]; shared_meshes: string[];
   series: { x: StudyPath; y: string; points: { x: number | string; y: number; simulation_id: string }[] }[];
+  mesh_study?: MeshStudyState;
+}
+/** Mesh-independence study (backend mesh_study.py): levels, verdict and grid-convergence index. */
+export interface MeshStudyState {
+  metric: string; label: string; settings: { ratio: number; max_levels: number; tolerance: number; metric: string };
+  members: { id: string; level: number; status: string; base_cells: number | null; cells: number | null; value: number | null; numerical: string | null; converged: boolean }[];
+  state: 'running' | 'continue' | 'independent' | 'budget' | 'stopped'; change: number | null; used: number[]; reason?: string;
+  gci: { grids: number; order: number; safety_factor: number; extrapolated: number | null; relative_error: number; gci_fine: number; refinement_ratio: number; note: string } | null;
+  measurements: Record<string, any> | null;
 }
 export interface StageRecord { id: string; kind: string; status: RunStatus; stage: string; attempt: number; retry_of?: string | null; retry_reason?: string | null; created: number; finished?: number | null; error?: string | null }
 export interface Simulation {

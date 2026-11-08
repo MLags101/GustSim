@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { StudyPath } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { UNITS, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
-import { Dialog, Notice, cx, toast } from '../../ui';
+import { Dialog, Notice, NumberField, Segmented, cx, toast } from '../../ui';
 import type { SetupState } from '../setup/useSetup';
 
 const MAX_MEMBERS = 30;
@@ -41,6 +41,8 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   const [rows, setRows] = useState<Row[]>(() => [{ path: 'flow.speed', tiers: [],
     text: [0.75, 1, 1.25].map((f) => significant(toDisplay('speed', spec.flow.speed*f, speedUnit), 3)).join(', ') }]);
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<'parameters' | 'mesh_study'>('parameters');
+  const [study, setStudy] = useState({ ratio: 1.4, max_levels: 3, tolerance: 2 });
 
   const parsed = useMemo(() => rows.map((row) => {
     const parameter = PARAMETERS.find((p) => p.path === row.path)!;
@@ -59,6 +61,11 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   async function launch() {
     setBusy(true);
     try {
+      if (mode === 'mesh_study') {
+        const batch = await s.launchMeshStudy(name.trim() || 'Mesh study', { ratio: study.ratio, max_levels: study.max_levels, tolerance: study.tolerance / 100 });
+        onLaunched(batch.id);
+        return;
+      }
       const batch = await s.launchBatch(name.trim() || 'Batch', parsed.map((p) => ({ path: p.row.path, values: p.values! })));
       onLaunched(batch.id);
     } catch (e) { toast.error(e); setBusy(false); }
@@ -67,7 +74,20 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title="Launch a batch"
     description="Run several simulations from this setup, varying one parameter (a sweep) or several (a grid). Each member is an ordinary simulation with its own results.">
     <div className="space-y-4">
+      <Segmented label="Batch type" value={mode} onChange={setMode} options={[{ value: 'parameters', label: 'Parameter sweep' }, { value: 'mesh_study', label: 'Mesh-independence study' }]} />
       <label className="block text-sm"><span className="label">Batch name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
+      {mode === 'mesh_study' ? <div className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <NumberField label="Refinement ratio" value={study.ratio} min={1.2} max={2} step={0.1} onChange={(ratio) => setStudy({ ...study, ratio })} hint="Background cells per level" />
+          <NumberField label="At most" unit="levels" value={study.max_levels} min={2} max={5} step={1} onChange={(max_levels) => setStudy({ ...study, max_levels })} />
+          <NumberField label="Stop when the change is below" unit="%" value={study.tolerance} min={0.1} max={50} step={0.5} onChange={(tolerance) => setStudy({ ...study, tolerance })} />
+        </div>
+        <p className="hint">Each level multiplies the background cells by the ratio, so every refinement level follows and the mesh is about {significant(study.ratio ** 3, 2)}× larger per level. Levels run one after another and the study stops once the main load changes by less than {study.tolerance} % between the two finest converged levels. Three levels give a grid-convergence index (GCI).</p>
+        <div className="flex justify-end gap-2">
+          <button className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={busy} onClick={launch}>{busy ? 'Starting…' : 'Start the mesh study'}</button>
+        </div>
+      </div> : <>
       <div className="space-y-3">
         {parsed.map(({ row, parameter, values }, i) => {
           const unit = parameter.quantity ? UNITS[parameter.quantity][units[parameter.quantity]]?.label : parameter.unit;
@@ -103,6 +123,7 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
         <button className="btn-secondary" onClick={onClose}>Cancel</button>
         <button className="btn-primary" disabled={invalid || tooMany || busy || count < 1} onClick={launch}>{busy ? 'Starting…' : `Launch ${invalid ? '' : count} simulations`}</button>
       </div>
+      </>}
     </div>
   </Dialog>;
 }

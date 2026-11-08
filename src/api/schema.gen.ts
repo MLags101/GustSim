@@ -970,7 +970,8 @@ export interface components {
         /**
          * Batch
          * @description Several simulations from one base setup (AirShaper-style batch runs). Only whitelisted
-         *     paths can vary, so a batch can never write arbitrary configuration.
+         *     paths can vary, so a batch can never write arbitrary configuration. A mesh study refines
+         *     the base mesh level by level and needs no parameters.
          */
         Batch: {
             /**
@@ -988,7 +989,8 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "sweep" | "grid" | "variants";
+            kind: "sweep" | "grid" | "variants" | "mesh_study";
+            mesh_study?: components["schemas"]["MeshStudy"] | null;
             /** Name */
             name: string;
             /** Parameters */
@@ -1571,6 +1573,35 @@ export interface components {
              * @enum {string}
              */
             wall_treatment: "wall_function" | "resolved";
+        };
+        /**
+         * MeshStudy
+         * @description Mesh-independence study (mesh_study.py): each level multiplies the background cells by
+         *     `ratio`; the study stops when `metric` changes by less than `tolerance` between the two
+         *     finest numerically converged levels, or after `max_levels` levels.
+         */
+        MeshStudy: {
+            /**
+             * Max Levels
+             * @default 3
+             */
+            max_levels: number;
+            /**
+             * Metric
+             * @default auto
+             * @enum {string}
+             */
+            metric: "auto" | "cd" | "cl" | "drag_n" | "thrust_n" | "torque_nm" | "pressure_drop_pa";
+            /**
+             * Ratio
+             * @default 1.4
+             */
+            ratio: number;
+            /**
+             * Tolerance
+             * @default 0.02
+             */
+            tolerance: number;
         };
         /** Opening */
         Opening: {
