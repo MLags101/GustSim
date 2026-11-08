@@ -257,8 +257,11 @@ def validate(spec: SimulationSpec):
     validate_sliding_mesh(spec, errors)
     tip=max([2*math.pi*abs(z.rpm)/60*z.blade_radius for z in spec.rotating_zones()]+[0])
     max_speed=spec.flow.speed+tip
-    if spec.fluid.name=="air" and max_speed/spec.fluid.speed_of_sound>=0.3:
-        errors.append("Estimated inlet plus blade-tip Mach number exceeds 0.3; compressible flow is outside this solver template")
+    if spec.compressible is not None:
+        validate_compressible(spec, max_speed, errors, warnings)
+    elif spec.fluid.name=="air" and max_speed/spec.fluid.speed_of_sound>=0.3:
+        errors.append("Estimated inlet plus blade-tip Mach number exceeds 0.3; use the transonic or supersonic regime "
+                      "(experimental) instead of the incompressible solver")
     if spec.flow.turbulence=="kOmegaSST":
         warnings.append("Fully turbulent k–ω SST; transition is not modeled. Check y+ after the run")
     if spec.mesh.wall_treatment=="resolved" and spec.mesh.layers<5:
@@ -328,6 +331,53 @@ def validate_design(spec, errors):
         errors.append("Design advice needs a positive speed and a positive reference area")
     if not objective_patches(spec):
         errors.append("Design advice needs at least one model wall to measure the objective on")
+
+
+TRANSONIC_MAX_MACH = 1.2
+SUPERSONIC_MIN_MACH = 1.05
+
+
+def validate_compressible(spec, max_speed, errors, warnings):
+    """Compressible air: Mach ranges per regime and the capabilities it does not combine with yet."""
+    c = spec.compressible
+    mach = spec.mach()
+    peak = max_speed/spec.fluid.speed_of_sound
+    if spec.mode != "external":
+        errors.append("Compressible flow is available for external bodies only")
+    if spec.flow.speed <= 0:
+        errors.append("A compressible simulation needs a free-stream speed")
+    if c.regime == "transonic":
+        if peak >= TRANSONIC_MAX_MACH:
+            errors.append(f"Mach {peak:.3g} is beyond the transonic regime (below {TRANSONIC_MAX_MACH:g}); use the supersonic regime")
+        elif mach > 0.95:
+            warnings.append(f"Free-stream Mach {mach:.3g} is near 1: rhoSimpleFoam converges slowly here and the shock position is mesh-sensitive")
+        if mach < 0.3:
+            warnings.append(f"Free-stream Mach {mach:.3g} is below 0.3; the incompressible solver is cheaper and gives the same loads")
+    elif mach < SUPERSONIC_MIN_MACH:
+        errors.append(f"Supersonic needs Mach {SUPERSONIC_MIN_MACH:g} or more (here {mach:.3g}). At and just below Mach 1 the flow is "
+                      "transonic: use the transonic regime")
+    if spec.rotation.enabled or spec.elements.rotating_zones:
+        errors.append("Compressible flow with a rotating region is not available yet; rotors stay incompressible below Mach 0.3")
+    unsupported = [label for used, label in (
+        (spec.environment.ground != "none" or spec.elements.wheels, "a ground plane or wheels"),
+        (bool(spec.elements.porous), "porous radiators"), (bool(spec.elements.openings), "openings"),
+        (spec.free_surface is not None, "a free surface"), (spec.time.mode == "transient" or spec.time.sliding_mesh, "a transient or sliding-mesh solve"),
+        (spec.design.enabled or bool(spec.elements.design_boxes), "design advice"),
+        (bool(spec.mesh.adaptive_cycles or spec.mesh.adaptive_source), "adaptive refinement")) if used]
+    if unsupported:
+        errors.append("Compressible flow does not combine with " + ", ".join(unsupported) + " yet")
+    if c.inviscid:
+        warnings.append("Inviscid (Euler) solution: walls slip and there is no friction drag; use it for shock angles, not for drag")
+    if c.regime == "supersonic" and spec.convergence.enabled:
+        errors.append("Early stopping is not available for the time-marching supersonic solver; it marches for "
+                      "compressible.flow_throughs and the loads are judged afterwards")
+    from .foam_compressible import SUPPORTED_KINDS
+    kinds = sorted({b.kind for b in spec.boundaries} - set(SUPPORTED_KINDS))
+    if kinds:
+        errors.append("Compressible flow supports free-stream, velocity-inlet, pressure-outlet, wall, slip and symmetry "
+                      "boundaries; not " + ", ".join(kinds))
+    if spec.solver.numerics != "standard" or spec.solver.initialise != "uniform":
+        warnings.append("Compressible solves start from the uniform free stream; the robust profile and potential-flow initialisation are not used")
 
 
 def validate_free_surface(spec, low, high, errors):
@@ -466,7 +516,7 @@ def validate_elements(spec, meta, mesh, groups, low, high, errors, warnings):
 # that uses one is rejected rather than silently simulated without it.
 COMPILED_FEATURES = {"early_stop", "nested_wake", "quality_profile", "cells_between_levels", "numerics",
                      "multi_zone", "wheels", "ground", "porous", "openings", "flow_outlet", "transient",
-                     "design_advice", "design_boxes", "adaptive_mesh", "free_surface", "ami"}
+                     "design_advice", "design_boxes", "adaptive_mesh", "free_surface", "ami", "compressible"}
 
 
 def unsupported_features(spec):
@@ -489,6 +539,7 @@ def unsupported_features(spec):
     if spec.time.mode == "transient": used.append(("transient", "Transient simulation"))
     if spec.time.sliding_mesh: used.append(("ami", "Sliding mesh (AMI)"))
     if spec.free_surface is not None: used.append(("free_surface", "Free-surface simulation"))
+    if spec.compressible is not None: used.append(("compressible", "Compressible flow"))
     if any(b.kind == "flow_outlet" for b in spec.boundaries): used.append(("flow_outlet", "Flow-rate outlets"))
     if spec.schema_version < 2:
         return [label + " (requires a version 2 configuration)" for _, label in used]

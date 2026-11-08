@@ -116,7 +116,7 @@ def test_merge_result_is_additive():
 def legacy_identity(spec):
     """The v0.1 identity algorithm on the v0.1 dump (no v2 fields)."""
     data = spec.model_dump(mode='json')
-    for key in ('environment', 'elements', 'convergence', 'time', 'free_surface', 'design', 'outputs'): data.pop(key)
+    for key in ('environment', 'elements', 'convergence', 'time', 'free_surface', 'design', 'outputs', 'compressible'): data.pop(key)
     for key in ('tier', 'parallel', 'quality_profile', 'n_cells_between_levels', 'nested_wake_boxes', 'wake_length_factor', 'wake_level_offset', 'adaptive_cycles', 'adaptive_source'):
         data['mesh'].pop(key)
     for key in ('object_forward', 'object_up', 'front_axle', 'rear_axle', 'force_groups'): data['references'].pop(key)

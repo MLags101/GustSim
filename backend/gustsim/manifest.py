@@ -8,6 +8,7 @@ import os
 import time
 import numpy as np
 from . import capabilities, config
+from .pressure import convention
 
 PACKAGE = 'results/package'
 # Display metadata for every array the package writes. Units are SI; coefficients are 1.
@@ -29,6 +30,12 @@ ARRAYS = {
     'patch_index': {'unit': '1', 'label': 'Surface', 'categorical': True},
     'SeedIds': {'unit': '1', 'label': 'Seed', 'categorical': True},
     'Normals': {'unit': '1', 'label': 'Normals', 'hidden': True},
+    # Compressible runs (experimental).
+    'Ma': {'unit': '1', 'label': 'Mach number', 'colormap': 'mach', 'default_range': [0, 2]},
+    'T': {'unit': 'K', 'label': 'Temperature', 'colormap': 'reds'},
+    'rho': {'unit': 'kg/m³', 'label': 'Density', 'colormap': 'viridis'},
+    'p0_ratio': {'unit': '1', 'label': 'Total-pressure ratio p0/p0∞', 'colormap': 'rainbow', 'default_range': [0.8, 1]},
+    'density_gradient': {'unit': '1', 'label': 'Schlieren |∇ρ| L/ρ∞', 'colormap': 'schlieren', 'default_range': [0, 20]},
 }
 DEFINITIONS = {
     'Cp': '(p - p_ref) / q_inf; p_ref is the outlet gauge reference (0), q_inf = ½ ρ U_inf²',
@@ -38,6 +45,10 @@ DEFINITIONS = {
     'wall_shear_pa': 'Stress of the fluid on the wall, aligned with the near-wall flow (−ρ × OpenFOAM wallShearStress)',
     'pressure_pa': 'ρ × OpenFOAM kinematic pressure, gauge',
     'normals': 'Surface normals point out of the body into the fluid',
+    'Ma': '|U| / √(γ R T), the local Mach number (compressible runs)',
+    'p0_ratio': 'Isentropic total pressure p (1 + (γ-1)/2 Ma²)^(γ/(γ-1)) over its free-stream value; below 1 where shocks and viscosity lost total pressure (compressible runs)',
+    'density_gradient': 'Numerical schlieren: |∇ρ| × reference length / free-stream density (compressible runs)',
+    'compressible_pressure': 'Compressible runs solve absolute pressure; pressure_pa is p − p_inf and Cp = (p − p_inf) / q_inf with q_inf = ½ ρ_inf U_inf²',
     'sensitivity': 'Adjoint dJ/dn, N/m of inward normal displacement. Negative (blue): move inward to reduce the objective. Positive (red): move outward. A 1 mm estimate is the value times 0.001. Linear adjoint prediction, not a measurement.',
 }
 
@@ -97,16 +108,28 @@ def plan(spec, meta):
         inlets = [b for b in compiled_boundaries(spec) if b.kind in ('velocity_inlet', 'flow_inlet', 'pressure_inlet')]
         if inlets and spec.flow.speed > 0:
             velocity = drag*spec.flow.speed
-    # interFoam writes p in Pa (not kinematic); its coefficients refer to the water density.
-    free_surface = spec.free_surface is not None
-    return {'rho': spec.free_surface.water.density if free_surface else spec.fluid.density,
-            'pressure_is_kinematic': not free_surface, 'u_inf': velocity.tolist(), 'reference_length': spec.references.length,
+    # The raw-pressure convention (kinematic, Pa gauge from interFoam, or absolute Pa) and the
+    # reference density of the coefficients. `pressure_is_kinematic` stays for older readers.
+    pressure = convention(spec)
+    return {'rho': pressure['rho'], 'pressure': pressure,
+            'pressure_is_kinematic': pressure['convention'] == 'kinematic', 'u_inf': velocity.tolist(), 'reference_length': spec.references.length,
             'reference_area': spec.references.area, 'drag_axis': drag.tolist(), 'lift_axis': lift.tolist(), 'side_axis': side.tolist(),
             'object_patches': patches, 'patch_parts': patch_parts, 'parts': table,
             'model_bounds': meta['bounds'], 'domain_bounds': [list(spec.domain.minimum), list(spec.domain.maximum)],
             'outputs': spec.outputs.model_dump(mode='json'), 'noise_levels_db': [60, 70, 80],
             'budget_bytes': int(float(os.environ.get('GUSTSIM_PACKAGE_BUDGET_MB', '400'))*1024*1024),
-            'free_surface': spec.free_surface.model_dump(mode='json') if spec.free_surface else None}
+            'free_surface': spec.free_surface.model_dump(mode='json') if spec.free_surface else None,
+            'compressible': compressible_plan(spec)}
+
+
+def compressible_plan(spec):
+    """Free-stream state the results package derives Mach, total pressure and schlieren from."""
+    c = spec.compressible
+    if c is None:
+        return None
+    return {'regime': c.regime, 'gamma': c.gamma, 'gas_constant': c.gas_constant, 'pressure_pa': c.pressure_pa,
+            'temperature_k': c.temperature_k, 'density': spec.fluid.density, 'speed_of_sound': spec.fluid.speed_of_sound,
+            'mach': spec.mach(), 'shock_compressions': [0.06, 0.12, 0.25]}
 
 
 def camera_presets(spec, meta):

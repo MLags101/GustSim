@@ -1,0 +1,20 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class volVectorField;
+ object U;
+}
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+inlet { type zeroGradient; }
+outlet { type fixedValue; value uniform (-598.926329749 -0 -7.33473212652e-14); }
+front { type zeroGradient; }
+back { type zeroGradient; }
+ground { type zeroGradient; }
+top { type zeroGradient; }
+primitive_0 { type noSlip; }
+}

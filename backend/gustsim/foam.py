@@ -114,6 +114,10 @@ SIMPLE {{ nNonOrthogonalCorrectors 1; consistent {consistent}; residualControl {
 
 def write_control(spec,folder,functions,end,start_from="startTime"):
     (folder/"function_objects.json").write_text(json.dumps({"functions":functions}),encoding="utf-8")
+    if spec.compressible is not None:
+        from . import foam_compressible
+        write(folder,"system/controlDict",foam_compressible.control(spec,functions,end,start_from))
+        return
     write(folder,"system/controlDict",f'''application simpleFoam;
 startFrom {start_from}; startTime 0; stopAt endTime; endTime {end}; deltaT 1;
 writeControl timeStep; writeInterval {spec.solver.write_interval}; purgeWrite 0;
@@ -173,6 +177,10 @@ def compile_case(spec:SimulationSpec,folder:Path):
     for name,wake_min,wake_max,level in wake_boxes(spec,meta):
         geo+=f"\n{name} {{ type searchableBox; min {vector(wake_min)}; max {vector(wake_max)}; }}"
         refinements.append(f"{name} {{ mode inside; levels ((1e15 {level})); }}")
+    if spec.compressible is not None:
+        from .foam_compressible import shock_refinement
+        for _,entry,refinement in shock_refinement(spec,meta):
+            geo+="\n"+entry;refinements.append(refinement)
     for i,region in enumerate(spec.regions):
         name=f"refine_{i}"
         if region.shape=="box":
@@ -279,7 +287,11 @@ mergeTolerance 1e-6;
         porous=" porosity yes;" if porosity else ""
         # interFoam's p is already in Pa and its density is the VOF mixture field `rho`.
         density="rho rho;" if spec.free_surface is not None else f"rho rhoInf; rhoInf {spec.fluid.density};"
-        return f'''{name} {{ type forces; libs ("libforces.so"); patches ({' '.join(selection)}); {density} pRef 0; CofR {vector(spec.references.origin)}; log true;{porous} writeControl timeStep; writeInterval 1; }}'''
+        reference="pRef 0;"
+        if spec.compressible is not None:
+            # Absolute p in Pa and the density field; loads are gauge against the free stream.
+            density=f"rho rho; rhoInf {spec.fluid.density!r};";reference=f"pRef {spec.compressible.pressure_pa!r};"
+        return f'''{name} {{ type forces; libs ("libforces.so"); patches ({' '.join(selection)}); {density} {reference} CofR {vector(spec.references.origin)}; log true;{porous} writeControl timeStep; writeInterval 1; }}'''
     load_selection=spec.use_case.force_patches if spec.use_case and spec.use_case.force_patches else force_patches
     v2=spec.schema_version>=2
     functions=force_function("loads",load_selection,porosity=bool(spec.elements.porous))
@@ -307,8 +319,10 @@ mergeTolerance 1e-6;
         group_functions,groups=foam_functions.part_force_functions(spec,meta,load_selection,force_function)
         functions+=group_functions
         functions+=foam_functions.output_functions(spec,force_patches)
+        functions+=foam_functions.peak_velocity_function()
         (folder/"force_groups.json").write_text(json.dumps([{"name":n,"patches":s} for n,s in groups],indent=2),encoding="utf-8")
-    if spec.convergence.enabled:
+    # v2 always carries the stop file: the plausibility guard can stop a solve without early stopping.
+    if spec.convergence.enabled or v2:
         functions+=foam_functions.stop_function(folder)
     write_control(spec,folder,functions,end_time(spec))
     if spec.free_surface is not None:
@@ -317,6 +331,12 @@ mergeTolerance 1e-6;
     elif spec.time.sliding_mesh:
         from . import foam_ami
         foam_ami.prepare(spec, folder, boundaries)
+    elif spec.compressible is not None:
+        from . import foam_compressible
+        foam_compressible.prepare(spec, folder, boundaries)
+    from .pressure import convention
+    raw_pressure={"kinematic":"kinematic","pa_gauge":"Pa gauge","pa_absolute":"absolute Pa"}[convention(spec)["convention"]]
+    time_axis="physical seconds (time-marching rhoCentralFoam)" if spec.compressible is not None and spec.compressible.regime=="supersonic" else "SIMPLE iteration, not physical seconds"
     # Preserve an executable-free manifest; worker chooses the actual command sequence.
     libraries={}
     for name in ('gustsim','numpy','trimesh','pydantic','vtk','cadquery-ocp'):
@@ -324,6 +344,6 @@ mergeTolerance 1e-6;
         except importlib.metadata.PackageNotFoundError:pass
     (folder/"provenance.json").write_text(json.dumps({"schema_version":1,"openfoam_version":config.FOAM_VERSION,
         "python":platform.python_version(),"libraries":libraries,"native_runtime":Path('/app/native-versions.txt').read_text() if Path('/app/native-versions.txt').exists() else None,
-        "geometry_sha256":meta["sha256"],"units":"SI","pressure":"kinematic in raw case; Pa gauge in derived exports",
-        "time_axis":"SIMPLE iteration, not physical seconds","validation_status":"experimental_validation_pending"},indent=2),encoding="utf-8")
+        "geometry_sha256":meta["sha256"],"units":"SI","pressure":raw_pressure+" in raw case; Pa gauge in derived exports",
+        "time_axis":time_axis,"validation_status":"experimental_validation_pending"},indent=2),encoding="utf-8")
     return folder

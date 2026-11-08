@@ -1,0 +1,20 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class volScalarField;
+ object omega;
+}
+dimensions [0 0 -1 0 0 0 0];
+internalField uniform 1339.239986833577;
+boundaryField
+{
+inlet { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+outlet { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+front { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+back { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+ground { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+top { type inletOutlet; inletValue uniform 1339.239986833577; value uniform 1339.239986833577; }
+primitive_0 { type omegaWallFunction; value uniform 1339.239986833577; }
+}

@@ -351,3 +351,43 @@ The MCP server (`agent.py`, `gustsim mcp`) now drives the v2 simulations pipelin
 - `cli.py` imports the CAD and solver modules only after the `mcp` and `agent` commands, so the server runs on the host with the standard library alone. `tests/test_agent.py` checks this.
 - No API, schema or case-generation change. `docs/AGENT.md` has client configuration and robot-design recipes.
 - Verified with pytest and a stdio drive against a local API without a worker. No OpenFOAM solve has been run through the new tools yet. Run one against the Compose stack before relying on it.
+
+## Slipstream inheritance, phases 1–2 (2026-11-08)
+
+The plan to inherit features from Slipstream (`OwenTWebb/slipstream`, MIT; see `THIRD_PARTY_NOTICES.md`) has six phases. Phases 1 and 2 are done. `docs/VALIDATION.md` records what was run.
+
+**Phase 1: foundations**
+- **Pressure conventions.** `pressure.py` holds the raw-pressure convention of each solver: kinematic, Pa gauge (interFoam) or absolute Pa (compressible). The manifest plan, results package, view extraction, boundary tables and exports all read it. This fixed an existing defect: view extraction multiplied interFoam's Pa by the air density again.
+- **Plausibility guard.** `guards.py` stops a solve whose peak |U| stays above 10× the reference speed, or whose load coefficient is absurd or non-finite. It reads a new `peakVelocity` fieldMinMax object, and trips the stop file that every v2 case now carries. The attempt then fails as "solve failed: implausible flow", which the existing divergence retry rule matches.
+- **Failure advice.** `failures.py` maps known log signatures to advice, appended to the error and stored as `failure_advice`.
+- **Mesh-unit hint.** Imports of mesh formats get a `unit_hint` when the size is implausible. The setup page offers a one-click rescale as a new revision.
+- **CI and notices.** `.github/workflows/ci.yml` and `THIRD_PARTY_NOTICES.md` were added.
+- **Not done:**
+  - No LICENSE file was added: the choice of license is the owner's.
+  - Processor-directory cleanup was dropped: `reconstructPar -latestTime` leaves earlier times only in decomposed form.
+
+**Phase 2: compressible air (experimental)**
+- **Spec.** `SimulationSpec.compressible` is an additive v2 block (`models.Compressible`). It gives the free stream as ISA 1976 (`atmosphere.py`) or explicit p and T, from which density, Sutherland viscosity and the speed of sound are derived. The spec copies them into `fluid`, so every consumer uses one consistent state.
+- **Regimes.** Transonic uses `rhoSimpleFoam` (Mach 0.3–1.2). Supersonic uses time-marching `rhoCentralFoam` (Mach 1.05 and above).
+- **Compiler.** `foam_compressible.py` writes the compressible case: thermophysics, absolute p, T and alphat, and per-regime far-field conditions.
+- **Supersonic numerics.**
+  - Faces are classified as inflow or outflow by U∞·n.
+  - A refinement cone runs along the Mach cone, and the preset sizes a compact domain.
+  - The case starts from rest. A uniform start empties the base region and kills any second-order scheme on v2606.
+- **Transonic numerics.** A `limitTemperature` band of 0.3–3 T∞ is applied.
+- **Results package.** It derives Ma, T, ρ, the isentropic p0/p0∞ and schlieren. It writes shock surfaces (6/12/25 % density rise and the sonic surface) and a p0/p0∞ = 0.98 loss surface in place of Cpt = 0.
+- **Forces.** `forces.reference` carries the free-stream state. There is no constant-CdA speed curve for compressible runs.
+- **UI and agent.**
+  - The setup page has a compressibility control with atmosphere inputs and Mach.
+  - The flow view has Ma, T, ρ, p0/p0∞ and schlieren fields, a Shocks mode, and `mach` and `schlieren` colour maps.
+  - The MCP agent supports `regime`, `mach`, `altitude_m`, `pressure_pa` and `temperature_k`.
+- **Gates.** `benchmarks.py` adds θ-β-M, Taylor–Maccoll, a shock-angle measurement, and evaluator kinds for the five new gates. **None of those gates has been run.**
+- **Not combined yet.** Compressible flow with rotors (phase 3), ground or wheels, porous media, openings, transient, adjoint, AMR or internal flow. Supersonic early stopping is also not available.
+
+**Remaining phases:**
+- 3: compressible MRF rotors.
+- 4: graphics: flowing-dash streamlines, rim-glow isosurfaces, slice sweep and camera lock, client-side slicing, rotor and disk gizmos.
+- 5: mesh-independence sweep with GCI.
+- 6: actuator disks, motor detection and trim.
+
+The plan is in the session plan file.

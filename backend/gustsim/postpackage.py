@@ -18,6 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pvbatch runs this file without gustsim installed
 from foamread import cleanup as foam_cleanup, foam_file  # noqa: E402
+import pressure as pressure_convention  # noqa: E402
 
 SURFACE_BUDGET_TRIANGLES = 300_000
 CLOUD_TRIANGLES = 250_000
@@ -52,14 +53,17 @@ class Package:
         self.layers, self.missing, self.renders, self.timings = [], [], [], {}
         (self.core, self.data, self.filters, self.general, self.geometry, self.flow, self.sources,
          self.iogeometry, self.xml, self.np) = vtk()
-        self.rho = float(plan['rho'])
-        # Single-phase solvers write kinematic p (m²/s²); interFoam writes p in Pa already.
-        self.pressure_is_kinematic = bool(plan.get('pressure_is_kinematic', True))
+        # Raw p is kinematic (single-phase incompressible), Pa gauge (interFoam) or absolute Pa
+        # (compressible); see pressure.py. rho is the reference density of the coefficients.
+        self.pressure = pressure_convention.legacy(plan)
+        self.rho = float(self.pressure['rho'])
         self.u_inf = np.asarray(plan['u_inf'], float)
         self.speed = float(np.linalg.norm(self.u_inf))
         self.q_kin = 0.5*self.speed**2
         self.length = float(plan['reference_length'])
         self.basis = 'steady'
+        # Compressible runs: free-stream state for Mach, total pressure and schlieren.
+        self.compressible = plan.get('compressible')
 
     # ---- reading -----------------------------------------------------------------------
     def read(self):
@@ -142,10 +146,9 @@ class Package:
                 attributes.RemoveArray(name)
 
     def kinematic(self, p):
-        """Pressure as kinematic p (m²/s²) whatever the solver wrote, or None."""
-        if p is None:
-            return None
-        return p if self.pressure_is_kinematic else p/self.rho
+        """Gauge pressure as kinematic p (m²/s²) whatever the solver wrote, or None."""
+        gauge = pressure_convention.gauge_pa(p, self.pressure)
+        return None if gauge is None else gauge/self.rho
 
     def derive_surface(self, attributes):
         p = self.kinematic(self.get(attributes, 'p'))
@@ -184,9 +187,45 @@ class Package:
             if self.q_kin > 0:
                 if attributes.GetArray('Cp') is None:
                     self.put(attributes, 'Cp', p/self.q_kin)
-                if attributes.GetArray('Cpt') is None and u is not None:
+                # p + ½ρU² is not the total pressure across a shock; compressible runs get p0_ratio.
+                if attributes.GetArray('Cpt') is None and u is not None and not self.compressible:
                     # Total-pressure coefficient with freestream = 1 (pInf = 0, kinematic).
                     self.put(attributes, 'Cpt', (p + 0.5*np.sum(u*u, axis=1))/self.q_kin)
+        if self.compressible:
+            self.derive_compressible(attributes, u)
+
+    def derive_compressible(self, attributes, u):
+        """Mach number, density and isentropic total-pressure ratio from absolute p and T."""
+        c = self.compressible
+        gamma, gas = float(c['gamma']), float(c['gas_constant'])
+        p = self.get(attributes, 'p')
+        t = self.get(attributes, 'T')
+        if t is None or p is None:
+            return
+        t = np.maximum(t, 1e-6)
+        if u is not None:
+            mach = np.linalg.norm(u, axis=1)/np.sqrt(gamma*gas*t)
+            self.put(attributes, 'Ma', mach)
+            exponent = gamma/(gamma - 1)
+            p0 = p*(1 + 0.5*(gamma - 1)*mach**2)**exponent
+            p0_inf = float(c['pressure_pa'])*(1 + 0.5*(gamma - 1)*float(c['mach'])**2)**exponent
+            self.put(attributes, 'p0_ratio', p0/p0_inf)
+        if attributes.GetArray('rho') is None:
+            self.put(attributes, 'rho', p/(gas*t))
+
+    def density_gradient(self):
+        """Numerical schlieren on the volume points: |∇ρ| L / ρ∞."""
+        if not self.compressible or self.volume.GetPointData().GetArray('rho') is None:
+            return
+        gradient = self.general.vtkGradientFilter()
+        gradient.SetInputData(self.volume)
+        gradient.SetInputArrayToProcess(0, 0, 0, 0, 'rho')
+        gradient.SetResultArrayName('rho_gradient')
+        gradient.Update()
+        values = self.get(gradient.GetOutput().GetPointData(), 'rho_gradient')
+        if values is not None:
+            scale = self.length/float(self.compressible['density'])
+            self.put(self.volume.GetPointData(), 'density_gradient', np.linalg.norm(values, axis=1)*scale)
 
     # ---- writing -----------------------------------------------------------------------
     def write(self, polydata, relative):
@@ -289,8 +328,8 @@ class Package:
             self.near_wall_velocity(surface)
         except Exception as e:
             self.missing.append({'id': 'near_wall_velocity', 'reason': str(e) or e.__class__.__name__})
-        self.keep(surface.GetPointData(), {'Cp', 'pressure_pa', 'wall_shear_pa', 'wall_shear_mag', 'Cf', 'yPlus', 'sensitivity', 'alpha_water', 'U_near_mag'})
-        self.keep(surface.GetCellData(), {'part_index', 'patch_index', 'Cp', 'pressure_pa', 'wall_shear_mag', 'Cf', 'yPlus', 'sensitivity', 'alpha_water'})
+        self.keep(surface.GetPointData(), {'Cp', 'pressure_pa', 'wall_shear_pa', 'wall_shear_mag', 'Cf', 'yPlus', 'sensitivity', 'alpha_water', 'U_near_mag', 'T'})
+        self.keep(surface.GetCellData(), {'part_index', 'patch_index', 'Cp', 'pressure_pa', 'wall_shear_mag', 'Cf', 'yPlus', 'sensitivity', 'alpha_water', 'T'})
         self.object_surface = surface
         self.layer('surface', 'surface', surface, 'surface/object.vtp', patch_names=names,
                    near_wall_offset_m=getattr(self, 'near_wall_offset_m', None))
@@ -389,6 +428,7 @@ class Package:
     def prepare_volume(self):
         self.derive_volume(self.volume.GetPointData())
         self.derive_volume(self.volume.GetCellData())
+        self.density_gradient()
 
     def contour(self, array, value):
         if self.volume.GetPointData().GetArray(array) is None:
@@ -412,7 +452,7 @@ class Package:
         normals.SplittingOff()
         normals.Update()
         surface = normals.GetOutput()
-        self.keep(surface.GetPointData(), {'U_mag', 'Normals', 'elevation_m'})
+        self.keep(surface.GetPointData(), {'U_mag', 'Normals', 'elevation_m', 'Ma'})
         self.keep(surface.GetCellData(), set())
         return surface
 
@@ -446,12 +486,44 @@ class Package:
     def pressure_cloud(self):
         if self.q_kin <= 0:
             raise RuntimeError('No freestream: total-pressure loss is undefined at zero speed')
+        if self.compressible:
+            # Across shocks only the isentropic total pressure is meaningful: 2 % lost.
+            cloud = self.contour('p0_ratio', 0.98)
+            if not cloud.GetNumberOfCells():
+                raise RuntimeError('No region lost 2 % of the free-stream total pressure')
+            self.cloud = cloud
+            self.layer('pressure_cloud', 'isosurface', cloud, 'volume/pressure_cloud.vtp', iso={'array': 'p0_ratio', 'value': 0.98},
+                       color_by='Ma', blobs=self.blobs(cloud))
+            return
         cloud = self.contour('Cpt', 0.0)
         if not cloud.GetNumberOfCells():
             raise RuntimeError('No total-pressure loss region (Cpt = 0) in the solved field')
         self.cloud = cloud
         self.layer('pressure_cloud', 'isosurface', cloud, 'volume/pressure_cloud.vtp', iso={'array': 'Cpt', 'value': 0.0},
                    color_by='U_mag', blobs=self.blobs(cloud))
+
+    def shocks(self):
+        """Compressible runs: shock surfaces as density isosurfaces at rho_inf (1 + c) for weak,
+        standard and strong compressions (after Slipstream's shock view), and the sonic surface
+        Ma = 1. A compression threshold is a display choice, not a measured shock position."""
+        if not self.compressible:
+            raise RuntimeError('Shock surfaces apply to compressible runs')
+        rho_inf = float(self.compressible['density'])
+        made = []
+        for name, compression in zip(('weak', 'standard', 'strong'), self.compressible.get('shock_compressions', [0.06, 0.12, 0.25])):
+            surface = self.contour('rho', rho_inf*(1 + compression))
+            if surface.GetNumberOfCells():
+                self.layer(f'shock_{name}', 'isosurface', surface, f'volume/shock_{name}.vtp',
+                           iso={'array': 'rho', 'value': rho_inf*(1 + compression), 'compression': compression}, color_by='Ma',
+                           group='shocks')
+                made.append(name)
+        sonic = self.contour('Ma', 1.0)
+        if sonic.GetNumberOfCells():
+            self.layer('sonic_surface', 'isosurface', sonic, 'volume/sonic_surface.vtp', iso={'array': 'Ma', 'value': 1.0}, color_by='Ma',
+                       group='shocks')
+            made.append('sonic')
+        if not made:
+            raise RuntimeError('No compression above 6 % of the free-stream density and no sonic surface: no shocks in this solution')
 
     def q_criterion(self):
         if self.q_kin <= 0:
@@ -531,7 +603,7 @@ class Package:
                 lines = tracer.GetOutput()
                 if not lines.GetNumberOfCells():
                     continue
-                self.keep(lines.GetPointData(), {'U_mag', 'Cpt', 'pressure_pa', 'IntegrationTime'})
+                self.keep(lines.GetPointData(), {'U_mag', 'Cpt', 'pressure_pa', 'IntegrationTime', 'Ma'})
                 self.keep(lines.GetCellData(), {'SeedIds'})
                 orientation = 'horizontal' if kind == 'h' else 'vertical'
                 record = self.layer(f'rake_{kind}_{i}', 'streamlines', lines, f'rakes/{kind}_{i:02d}.vtp',
@@ -592,7 +664,7 @@ class Package:
                 poly = surface.GetOutput()
                 if not poly.GetNumberOfCells():
                     continue
-                self.keep(poly.GetPointData(), {'U_mag', 'pressure_pa', 'Cp', 'Cpt'})
+                self.keep(poly.GetPointData(), {'U_mag', 'pressure_pa', 'Cp', 'Cpt', 'Ma', 'T', 'rho', 'p0_ratio', 'density_gradient'})
                 self.keep(poly.GetCellData(), set())
                 relative = f'sections/{name}/{k:02d}.vtp'
                 self.write(poly, relative)
@@ -761,6 +833,8 @@ class Package:
             self.attempt('friction_lines', self.friction_lines)
         self.attempt('volume_fields', self.prepare_volume)
         self.attempt('pressure_cloud', self.pressure_cloud)
+        if self.compressible:
+            self.attempt('shocks', self.shocks)
         self.attempt('q_criterion', self.q_criterion)
         self.attempt('noise_cloud', self.noise)
         self.attempt('rakes', self.rakes)

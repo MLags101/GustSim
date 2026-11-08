@@ -250,7 +250,9 @@ class Engine:
 
     def wake_size(self):
         cloud = next((l for l in self.layers.get('layers', []) if l.get('id') == 'pressure_cloud'), None)
-        if not cloud or not cloud.get('blobs'):
+        # Only the incompressible Cpt = 0 cloud is a wake; a compressible total-pressure loss
+        # surface also follows the shocks, so its extent is not a wake size.
+        if not cloud or not cloud.get('blobs') or (cloud.get('iso') or {}).get('array', 'Cpt') != 'Cpt':
             return
         blob = cloud['blobs'][0]
         low, high = np.asarray(blob['min']), np.asarray(blob['max'])

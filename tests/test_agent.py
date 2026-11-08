@@ -65,7 +65,9 @@ def test_mcp_dispatch_advertises_the_physics_contract():
         body = json.loads(called["result"]["content"][0]["text"])
         assert body["ok"] and body["physics"]["experimental_validation"] == "pending"
         assert called["result"]["isError"] is False
-        assert "compressible" in body["physics"]["not_supported"]
+        assert "hypersonic" in body["physics"]["not_supported"]
+        assert any("supersonic" in item for item in body["physics"]["experimental"])
+        assert body["capabilities"]["compressible_supersonic"]["maturity"] == "experimental"
         assert body["capabilities"]["transient"]["maturity"] == "experimental"
         assert body["capabilities"]["early_stop"]["maturity"] == "core"
         failed = dispatch(tool, {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "gustsim_run", "arguments": {}}})
@@ -159,6 +161,27 @@ def test_design_loop_tools_queue_simulations_and_batches_without_a_worker():
         status = tool.call("gustsim_batch_status", {"batch_id": batch["id"], "wait_s": 0})
         assert status["ok"] and status["still_running"] is True
         assert tool.call("gustsim_compare", {"run_ids": [mesh_id, batch["members"][0]["current_run_id"]]})["ok"] is False
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_agent_builds_a_supersonic_setup_that_needs_acknowledgement():
+    tool, client = session()
+    try:
+        created = tool.call("gustsim_create_primitive", {"shape": "sphere", "name": "body", "radius": 0.1})
+        patches = [patch["name"] for patch in created["patches"]]
+        preview = tool.call("gustsim_preset", {"geometry_id": created["id"], "kind": "aerodynamics", "patches": patches,
+                                               "regime": "supersonic", "mach": 2.0, "altitude_m": 10000, "tier": "basic"})
+        assert preview["ok"], preview
+        spec = preview["spec"]
+        assert spec["compressible"]["regime"] == "supersonic"
+        assert preview["report"]["physics_maturity"] == "experimental"
+        spec["use_case"]["confirmed"] = True
+        blocked = tool.call("gustsim_simulate", {"spec": spec})
+        assert blocked["needs_acknowledgement"] and any(f["code"] == "experimental_physics" for f in blocked["findings"])
+        queued = tool.call("gustsim_simulate", {"spec": spec, "acknowledge_warnings": True})
+        assert queued["ok"] and queued["status_block"]["physics_maturity"] == "experimental"
+        tool.call("gustsim_cancel_simulation", {"simulation_id": queued["id"]})
     finally:
         client.__exit__(None, None, None)
 

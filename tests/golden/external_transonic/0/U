@@ -1,0 +1,20 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class volVectorField;
+ object U;
+}
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (-272.235190421 -0 -3.33391954564e-14);
+boundaryField
+{
+inlet { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+outlet { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+front { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+back { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+ground { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+top { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
+primitive_0 { type noSlip; }
+}

@@ -259,6 +259,105 @@
     "title": "Boundary",
     "type": "object"
    },
+   "Compressible": {
+    "additionalProperties": false,
+    "description": "Compressible air (experimental): transonic rhoSimpleFoam or supersonic rhoCentralFoam.\n\nThe free stream is one (p, T) pair: the ISA 1976 atmosphere at `altitude_m` when given,\notherwise the explicit values. SimulationSpec copies the derived density, viscosity and\nspeed of sound into `fluid`, so coefficients, the Reynolds number and the loads all use one\nconsistent state. `inviscid` solves the Euler equations (slip walls, no viscosity); it is\nfor shock-angle checks, not for drag.",
+    "properties": {
+     "altitude_m": {
+      "anyOf": [
+       {
+        "maximum": 47000.0,
+        "minimum": -500.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Altitude M"
+     },
+     "flow_throughs": {
+      "default": 3,
+      "exclusiveMinimum": 0.0,
+      "maximum": 50.0,
+      "title": "Flow Throughs",
+      "type": "number"
+     },
+     "gamma": {
+      "default": 1.4,
+      "exclusiveMinimum": 1.0,
+      "maximum": 1.67,
+      "title": "Gamma",
+      "type": "number"
+     },
+     "gas_constant": {
+      "default": 287.05287,
+      "exclusiveMinimum": 0.0,
+      "title": "Gas Constant",
+      "type": "number"
+     },
+     "inviscid": {
+      "default": false,
+      "title": "Inviscid",
+      "type": "boolean"
+     },
+     "max_courant": {
+      "default": 0.4,
+      "exclusiveMinimum": 0.0,
+      "maximum": 1.0,
+      "title": "Max Courant",
+      "type": "number"
+     },
+     "prandtl": {
+      "default": 0.71,
+      "exclusiveMinimum": 0.0,
+      "maximum": 10.0,
+      "title": "Prandtl",
+      "type": "number"
+     },
+     "prandtl_turbulent": {
+      "default": 0.85,
+      "exclusiveMinimum": 0.0,
+      "maximum": 10.0,
+      "title": "Prandtl Turbulent",
+      "type": "number"
+     },
+     "pressure_pa": {
+      "default": 101325,
+      "exclusiveMinimum": 0.0,
+      "maximum": 10000000.0,
+      "title": "Pressure Pa",
+      "type": "number"
+     },
+     "regime": {
+      "default": "transonic",
+      "enum": [
+       "transonic",
+       "supersonic"
+      ],
+      "title": "Regime",
+      "type": "string"
+     },
+     "temperature_k": {
+      "default": 288.15,
+      "maximum": 1000.0,
+      "minimum": 100.0,
+      "title": "Temperature K",
+      "type": "number"
+     },
+     "transport": {
+      "default": "sutherland",
+      "enum": [
+       "sutherland",
+       "const"
+      ],
+      "title": "Transport",
+      "type": "string"
+     }
+    },
+    "title": "Compressible",
+    "type": "object"
+   },
    "Convergence": {
     "additionalProperties": false,
     "description": "Force-history convergence detection and averaging (a stop condition when enabled).\n\n`tolerance` bounds the fitted change of each normalised load across the last third of the\nhistory (0.01 = 1 %); `averaging_tolerance` bounds the difference between the full and the\nfirst-half running mean of the averaging window.",
@@ -1342,6 +1441,19 @@
    "PresetRequest": {
     "additionalProperties": false,
     "properties": {
+     "altitude_m": {
+      "anyOf": [
+       {
+        "maximum": 47000.0,
+        "minimum": -500.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Altitude M"
+     },
      "axis": {
       "default": [
        1,
@@ -1468,6 +1580,19 @@
       "title": "Lift Axis",
       "type": "array"
      },
+     "mach": {
+      "anyOf": [
+       {
+        "exclusiveMinimum": 0.0,
+        "maximum": 6.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mach"
+     },
      "origin": {
       "default": [
        0,
@@ -1507,6 +1632,29 @@
       "title": "Patches",
       "type": "array"
      },
+     "pressure_pa": {
+      "anyOf": [
+       {
+        "exclusiveMinimum": 0.0,
+        "maximum": 10000000.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pressure Pa"
+     },
+     "regime": {
+      "default": "incompressible",
+      "enum": [
+       "incompressible",
+       "transonic",
+       "supersonic"
+      ],
+      "title": "Regime",
+      "type": "string"
+     },
      "ride_height_m": {
       "default": 0,
       "maximum": 10.0,
@@ -1524,6 +1672,19 @@
       "minimum": 0.0,
       "title": "Speed",
       "type": "number"
+     },
+     "temperature_k": {
+      "anyOf": [
+       {
+        "maximum": 1000.0,
+        "minimum": 100.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Temperature K"
      },
      "tier": {
       "default": "custom",
@@ -2142,6 +2303,16 @@
       },
       "title": "Boundaries",
       "type": "array"
+     },
+     "compressible": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Compressible"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "convergence": {
       "$ref": "#/components/schemas/Convergence"

@@ -16,23 +16,27 @@ import { useViewerTheme } from '../../viewer/theme';
 import { annotateScreenshot } from './screenshot';
 import { isShare, shareFile } from '../../share/bundle';
 
-export type VolumeMode = 'none' | 'streamlines' | 'cloud' | 'vortex' | 'noise' | 'section' | 'water';
+export type VolumeMode = 'none' | 'streamlines' | 'cloud' | 'vortex' | 'noise' | 'section' | 'water' | 'shocks';
 export interface FlowState {
   field: string; colormap: ColormapId; rangeMode: 'auto' | 'symmetric' | 'fixed' | 'default'; fixed: [number, number];
   friction: boolean; objectOpacity: number; probe: boolean;
   volume: VolumeMode; cloudOpacity: number; vortex: string | null; noise: string | null;
+  /** Compressible runs: the shock surface shown (density compression level or the sonic surface). */
+  shock?: string | null;
   /** Streamlines: orientation, which seed plane (null = all), line density 1–20, particles. */
   rakes: 'horizontal' | 'vertical'; plane: number | null; lines: number; animate: boolean; particles: number; particleSize: number;
   section: 'x' | 'y' | 'z'; sectionIndex: number; sectionField: string;
 }
 
-export const ARRAY_DEFAULT_MAP: Record<string, ColormapId> = { Cp: 'cool_to_warm', pressure_pa: 'cool_to_warm', Cf: 'rainbow', wall_shear_mag: 'rainbow', U_near_mag: 'rainbow', yPlus: 'viridis', U_mag: 'rainbow', Cpt: 'rainbow', sensitivity: 'advice', elevation_m: 'cool_to_warm', alpha_water: 'cool_to_warm' };
-export const FIELD_NAMES: Record<string, string> = { Cp: 'Pressure (Cp)', pressure_pa: 'Pressure', Cf: 'Friction (Cf)', wall_shear_mag: 'Wall shear', U_near_mag: 'Near-wall velocity', yPlus: 'y+', U_mag: 'Velocity', Cpt: 'Total pressure (Cpt)', sensitivity: 'Design advice', elevation_m: 'Elevation', alpha_water: 'Water fraction' };
+export const ARRAY_DEFAULT_MAP: Record<string, ColormapId> = { Cp: 'cool_to_warm', pressure_pa: 'cool_to_warm', Cf: 'rainbow', wall_shear_mag: 'rainbow', U_near_mag: 'rainbow', yPlus: 'viridis', U_mag: 'rainbow', Cpt: 'rainbow', sensitivity: 'advice', elevation_m: 'cool_to_warm', alpha_water: 'cool_to_warm',
+  Ma: 'mach', T: 'reds', rho: 'viridis', p0_ratio: 'rainbow', density_gradient: 'schlieren' };
+export const FIELD_NAMES: Record<string, string> = { Cp: 'Pressure (Cp)', pressure_pa: 'Pressure', Cf: 'Friction (Cf)', wall_shear_mag: 'Wall shear', U_near_mag: 'Near-wall velocity', yPlus: 'y+', U_mag: 'Velocity', Cpt: 'Total pressure (Cpt)', sensitivity: 'Design advice', elevation_m: 'Elevation', alpha_water: 'Water fraction',
+  Ma: 'Mach number', T: 'Temperature', rho: 'Density', p0_ratio: 'Total pressure (p0/p0∞)', density_gradient: 'Schlieren' };
 // Surface pills in AirShaper order; anything else the package wrote follows.
-const SURFACE_ORDER = ['Cp', 'Cf', 'U_near_mag', 'wall_shear_mag', 'pressure_pa', 'yPlus', 'sensitivity', 'alpha_water'];
-const PILL_NAMES: Record<string, string> = { Cp: 'Pressure', Cf: 'Friction', U_near_mag: 'Velocity', wall_shear_mag: 'Wall shear', pressure_pa: 'Pressure (Pa)', yPlus: 'y+', sensitivity: 'Design advice', alpha_water: 'Wetted' };
-const VOLUME_NAMES: Record<VolumeMode, string> = { none: 'None', streamlines: 'Streamlines', cloud: 'Loss clouds', vortex: 'Vortices', noise: 'Noise', section: 'Slices', water: 'Water surface' };
-const VOLUME_MISSING: Partial<Record<VolumeMode, string>> = { streamlines: 'rakes', cloud: 'pressure_cloud', vortex: 'q_criterion', noise: 'noise_cloud', section: 'sections', water: 'free_surface' };
+const SURFACE_ORDER = ['Cp', 'Cf', 'U_near_mag', 'wall_shear_mag', 'pressure_pa', 'T', 'yPlus', 'sensitivity', 'alpha_water'];
+const PILL_NAMES: Record<string, string> = { Cp: 'Pressure', Cf: 'Friction', U_near_mag: 'Velocity', wall_shear_mag: 'Wall shear', pressure_pa: 'Pressure (Pa)', yPlus: 'y+', sensitivity: 'Design advice', alpha_water: 'Wetted', T: 'Temperature' };
+const VOLUME_NAMES: Record<VolumeMode, string> = { none: 'None', streamlines: 'Streamlines', cloud: 'Loss clouds', vortex: 'Vortices', noise: 'Noise', section: 'Slices', water: 'Water surface', shocks: 'Shocks' };
+const VOLUME_MISSING: Partial<Record<VolumeMode, string>> = { streamlines: 'rakes', cloud: 'pressure_cloud', vortex: 'q_criterion', noise: 'noise_cloud', section: 'sections', water: 'free_surface', shocks: 'shocks' };
 
 const layersOf = (manifest?: Manifest | null) => manifest?.layers || [];
 const rakesOf = (manifest: Manifest | null | undefined, orientation: string) => layersOf(manifest).filter((l) => l.kind === 'streamlines' && l.orientation === orientation).sort((a, b) => (a.offset ?? 0) - (b.offset ?? 0));
@@ -46,7 +50,8 @@ export const defaultFlowState = (manifest?: Manifest | null): FlowState => {
   return { field, colormap: ARRAY_DEFAULT_MAP[field] || 'cool_to_warm', rangeMode: 'default', fixed: [-1, 1], friction: false, objectOpacity: 1, probe: true,
     volume: 'none', cloudOpacity: 0.55, vortex: q[Math.floor(q.length / 2)]?.id || null, noise: noise[0]?.id || null,
     rakes: rakesOf(manifest, 'horizontal').length || !rakesOf(manifest, 'vertical').length ? 'horizontal' : 'vertical', plane: -1, lines: 17, animate: false, particles: 12, particleSize: 7,
-    section: axis, sectionIndex: -1, sectionField: 'U_mag' };
+    section: axis, sectionIndex: -1, sectionField: 'U_mag',
+    shock: layersOf(manifest).find((l) => l.id === 'shock_standard')?.id || layersOf(manifest).find((l) => l.group === 'shocks')?.id || null };
 };
 
 /** View settings per run survive switching results sections. */
@@ -210,6 +215,9 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
   const water = state.volume === 'water' ? layers.free_surface : undefined;
   const waterRange = water ? unionRange([water], 'elevation_m') : null;
   const subsample = 21 - Math.min(20, Math.max(1, state.lines));
+  const shockLayers = all.filter((l) => l.group === 'shocks');
+  const shock = state.volume === 'shocks' ? shockLayers.find((l) => l.id === state.shock) || shockLayers[0] : undefined;
+  const shockRange = shock ? unionRange([shock], 'Ma') : null;
 
   const viewLayers: ViewLayer[] = useMemo(() => {
     if (legacy || !manifest) return [{ id: 'legacy', url: base('results/surface.vtp'), field: 'pressure_pa', colormap: state.colormap, range: null, pickable: true }];
@@ -220,6 +228,7 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
     if (vortex?.url) out.push({ id: 'vortex', url: base(vortex.url), field: 'U_mag', colormap: 'rainbow', range: vortexRange, opacity: 0.85, pickable: false });
     if (noiseLayer?.url) out.push({ id: 'noise', url: base(noiseLayer.url), color: [0.85, 0.11, 0.38], opacity: 0.35, pickable: false });
     if (water?.url) out.push({ id: 'water', url: base(water.url), field: 'elevation_m', colormap: 'cool_to_warm', range: waterRange, opacity: 0.9, pickable: true });
+    if (shock?.url) out.push({ id: 'shock', url: base(shock.url), field: 'Ma', colormap: 'mach', range: shockRange, opacity: 0.55, pickable: false });
     for (const rake of shownRakes) out.push({ id: rake.id, url: base(rake.url!), field: 'U_mag', colormap: 'rainbow', range: rakeRange, subsample, lineWidth: 1.5, pickable: false });
     if (sectionItem) out.push({ id: 'section', url: base(sectionItem.url), field: state.sectionField, colormap: ARRAY_DEFAULT_MAP[state.sectionField] || 'rainbow', range: sectionRange, pickable: true, opacity: 0.95 });
     if (animated?.url && animated.frames) {
@@ -229,14 +238,14 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
         range: animationRange, pickable: true, opacity: onObject ? state.objectOpacity : 0.95, replaces: onObject ? 'surface' : undefined });
     }
     return out;
-  }, [manifest, legacy, state, range[0], range[1], theme.dark, sectionItem?.url, animated?.id, shownRakes.map((r) => r.id).join(), subsample, vortex?.id, noiseLayer?.id, water?.id]);
+  }, [manifest, legacy, state, range[0], range[1], theme.dark, sectionItem?.url, animated?.id, shownRakes.map((r) => r.id).join(), subsample, vortex?.id, noiseLayer?.id, water?.id, shock?.id]);
 
   if (!manifest && !legacy) return <EmptyState icon={<Wind size={22} />} title="Results are being packaged">Surface fields, clouds, streamlines and sections appear when the results package completes.</EmptyState>;
   const fieldInfo = surfaceInfo || { name: state.field, unit: state.field === 'pressure_pa' ? 'Pa' : '1', label: FIELD_NAMES[state.field] } as ArrayInfo;
   const flow = manifest?.reference.frames.wind.drag;
   const lift = manifest?.reference.frames.wind.lift;
   const missing = (mode: VolumeMode) => manifest?.missing.find((m) => m.id === VOLUME_MISSING[mode])?.reason;
-  const available: Record<VolumeMode, boolean> = { none: true, streamlines: all.some((l) => l.kind === 'streamlines'), cloud: !!layers.pressure_cloud, vortex: q.length > 0, noise: noise.length > 0, section: stacks.length > 0, water: !!layers.free_surface };
+  const available: Record<VolumeMode, boolean> = { none: true, streamlines: all.some((l) => l.kind === 'streamlines'), cloud: !!layers.pressure_cloud, vortex: q.length > 0, noise: noise.length > 0, section: stacks.length > 0, water: !!layers.free_surface, shocks: shockLayers.length > 0 };
   const volumeOptions = (Object.keys(VOLUME_NAMES) as VolumeMode[]).filter((mode) => available[mode] || (mode !== 'water' && missing(mode)))
     .map((mode) => ({ value: mode, label: VOLUME_NAMES[mode], disabled: !available[mode], title: available[mode] ? undefined : missing(mode) }));
   const definition = manifest?.reference.definitions?.[state.field];
@@ -263,6 +272,7 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
           {vortex && vortexRange && <Legend colormap="rainbow" range={vortexRange} label="Vortex velocity" unit="m/s" />}
           {sectionItem && <Legend colormap={ARRAY_DEFAULT_MAP[state.sectionField] || 'rainbow'} range={sectionRange} label={`Slice · ${FIELD_NAMES[state.sectionField] || state.sectionField}`} unit={sectionInfo?.unit} />}
           {water && waterRange && <Legend colormap="cool_to_warm" range={waterRange} label="Water surface elevation" unit="m" />}
+          {shock && shockRange && <Legend colormap="mach" range={shockRange} label="Shock surface · Mach" unit="" />}
         </div>
         {!legacy && manifest && <div className="pointer-events-auto flex max-w-full flex-wrap justify-center gap-2" data-tour="field-pills">
           {surfaceArrays.length > 0 && <Pills label="Surface" value={state.field} onChange={(field) => set({ field, colormap: ARRAY_DEFAULT_MAP[field] || 'rainbow', rangeMode: 'default' })}
@@ -338,7 +348,9 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
           </>}
           {state.volume === 'cloud' && <>
             <Slider label="Cloud opacity" min={0.15} max={1} step={0.05} value={state.cloudOpacity} onChange={(cloudOpacity) => set({ cloudOpacity })} display={`${Math.round(state.cloudOpacity * 100)} %`} />
-            <p className="hint">Red clouds enclose air that has lost all its total pressure (Cpt = 0). Larger, longer clouds usually mean more pressure drag.</p>
+            <p className="hint">{layers.pressure_cloud?.iso?.array === 'p0_ratio'
+              ? 'Red surfaces enclose air that has lost 2 % of its total pressure (p0/p0∞ = 0.98): behind shocks and in the viscous wake.'
+              : 'Red clouds enclose air that has lost all its total pressure (Cpt = 0). Larger, longer clouds usually mean more pressure drag.'}</p>
           </>}
           {state.volume === 'vortex' && <>
             <Segmented size="sm" label="Vortex level" value={vortex?.id || ''} onChange={(v) => set({ vortex: v })} options={q.map((l) => ({ value: l.id, label: `Q* ${l.iso?.normalized}` }))} />
@@ -358,6 +370,11 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
             </select>
           </>}
           {state.volume === 'water' && <p className="hint">The air–water interface (water fraction 0.5), coloured by height.</p>}
+          {state.volume === 'shocks' && <>
+            <Segmented size="sm" label="Shock surface" value={shock?.id || ''} onChange={(v) => set({ shock: v })}
+              options={shockLayers.map((l) => ({ value: l.id, label: l.id === 'sonic_surface' ? 'Sonic (Ma 1)' : `${Math.round((l.iso?.compression ?? 0)*100)} %` }))} />
+            <p className="hint">Shocks drawn where the density rises above the free stream by the chosen amount, or the sonic surface where the flow crosses Mach 1. A display threshold, not a measured shock position; check the schlieren slice.</p>
+          </>}
         </FloatCard>}
       </>}
       <FloatCard title="Probe" right={<Switch checked={state.probe} onChange={(p) => set({ probe: p })} label="Hover probe" />}>

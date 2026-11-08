@@ -15,10 +15,11 @@ GustSim exposes its HTTP API as MCP tools. A coding agent or an AI design agent 
 - adjoint design advice and morphing
 - calm-water free surface
 - adaptive refinement
+- compressible air on external bodies: transonic (Mach 0.3–1.2, `rhoSimpleFoam`) and supersonic (Mach 1.05 and above, time-marching `rhoCentralFoam`)
 
 `gustsim_status` lists each capability's maturity and benchmark gates.
 
-**Not supported:** compressible, cavitating, transition and 6-DoF predictions.
+**Not supported:** compressible flow with rotors or inside passages, hypersonic, cavitating, transition and 6-DoF predictions.
 
 ## 1. Start the service
 
@@ -131,7 +132,13 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 **Near the ground**
 - `ground` in the preset (`static`, `moving` or `slip`) and rotating wheels are experimental. They need acknowledgement and are labelled in every artifact.
 
-**What GustSim does not do:** it does not couple loads to motion. Feed the steady loads and coefficients into your own dynamics model. There is no 6-DoF, no free-flight trim, and no compressible flow (keep air below about Mach 0.3; `estimated_mach` is reported).
+**What GustSim does not do:** it does not couple loads to motion. Feed the steady loads and coefficients into your own dynamics model. There is no 6-DoF and no free-flight trim. Above about Mach 0.3 (`estimated_mach` is reported), use the experimental compressible regime below.
+
+**Fast bodies in air (experimental)**
+- Call `gustsim_preset` with `regime: transonic` (Mach 0.3–1.2) or `regime: supersonic` (Mach 1.05 and above), and `mach` plus `altitude_m` (ISA 1976) or `pressure_pa` and `temperature_k`. The preset derives the free-stream density, viscosity and speed of sound from that one state, and a supersonic preset sizes a compact domain with refinement along the Mach cone.
+- Compressible pressure is absolute; `pressure_pa` in results is gauge against the free stream, and Cp is against ½ρ∞U∞².
+- `gustsim_results` adds the free-stream Mach number and state to `forces.reference`. The results package adds Mach, temperature, density, total-pressure ratio and schlieren fields, and shock surfaces (density rise of 6, 12 and 25 %, and the sonic surface).
+- Supersonic runs march in time for `compressible.flow_throughs` and have no early stop. Rotors, ground planes and internal passages do not combine with compressible flow yet.
 
 ## 6. Evidence and conventions
 

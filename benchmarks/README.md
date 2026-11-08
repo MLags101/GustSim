@@ -34,5 +34,10 @@ A passed gate never promotes a capability by itself. Promotion from `experimenta
 | `square_cylinder` | Transient | `reference` | Square cylinder, Re = 22 000 (URANS/DES): Strouhal within 10% |
 | `hydrostatic_box` | Free surface | `reference` | Still water in a box: hydrostatic pressure within 1% |
 | `dtc_resistance` | Free surface | `reference` | DTC hull, calm water: total resistance coefficient within 7% of the towing-tank value |
+| `oblique_shock_wedge` | Supersonic compressible | `oblique_shock_wedge` | Inviscid 15° wedge at Mach 2.5: shock angle, measured alongside the wedge by the outermost compression (`benchmarks.shock_angle_from_samples`), within 2% of the θ-β-M weak solution |
+| `conical_shock_cone` | Supersonic compressible | `conical_shock_cone` | 15° half-angle cone at Mach 2: shock angle within 4% of Taylor–Maccoll (33.91°), with the compression threshold reported (Slipstream measured 32.7° to 30.8° for 5–15% thresholds) |
+| `low_mach_consistency` | Transonic compressible | `low_mach_consistency` | rhoSimpleFoam with constant transport against simpleFoam on the same mesh at Mach 0.15: each coefficient within 2% |
+| `prandtl_glauert_trend` | Transonic compressible | `prandtl_glauert_trend` | NACA 0012 at α = 2°, Mach 0.2–0.6: Cl ratio within 5% of the Prandtl–Glauert scaling |
+| `rae2822` | Transonic compressible | `reference` | RAE 2822 case 9 (AGARD AR-138): Cl, Cd and shock position within the recorded tolerances. Needs the authentic dataset; stays not executed until it is sourced |
 
 The analytical evaluators (`pipe`, `rotating_cylinders`, `multi_zone_couette`, `porous_duct`, `early_stop_consistency`, `flat_plate_cf`) and the gate-status contract are unit-tested in `tests/test_benchmarks_backup.py`. `early_stop_consistency` passed on 2026-10-13 (see `benchmarks/measurements/` and `benchmarks/results/`). **No other gate has been executed.** Each still needs a reviewed case, a mesh study and measured outputs.

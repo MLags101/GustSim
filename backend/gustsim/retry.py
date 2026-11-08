@@ -49,6 +49,10 @@ def plan(kind, spec, error, result, root):
         changes.append(_set(new, ('mesh', 'layers'), max(0, int(spec['mesh']['layers']) - 1)))
         return 'Mesh quality limits failed; relax snapping and layer controls (the acceptance gate is unchanged)', changes, new, 'mesh'
     if kind == 'solve' and (re.search(r'Floating point exception|sigFpe|\bnan\b', solve_log, re.I) or 'solve failed' in text):
+        # The robust profile and potentialFoam are incompressible; a diverged compressible solve
+        # keeps its failure advice (failures.py) instead of a retry that would change nothing.
+        if spec.get('compressible'):
+            return None
         if spec['solver'].get('numerics') == 'robust' and spec['solver'].get('initialise') == 'potential':
             return None
         changes.append(_set(new, ('solver', 'numerics'), 'robust'))

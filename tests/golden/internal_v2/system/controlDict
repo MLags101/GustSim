@@ -27,4 +27,6 @@ wallShearStress { type wallShearStress; libs (fieldFunctionObjects); patches (pr
 pressureCoefficient { type pressure; libs (fieldFunctionObjects); mode staticCoeff; result Cp; rho rhoInf; rhoInf 1.204; pRef 0; pInf 0; UInf (0.318821788668 -0 -0); writeControl writeTime; errors warn; }
 totalPressureCoefficient { type pressure; libs (fieldFunctionObjects); mode totalCoeff; result Cpt; rho rhoInf; rhoInf 1.204; pRef 0; pInf 0; UInf (0.318821788668 -0 -0); writeControl writeTime; errors warn; }
 Qcriterion { type Q; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }
-vorticityField { type vorticity; libs (fieldFunctionObjects); writeControl writeTime; errors warn; } }
+vorticityField { type vorticity; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }
+peakVelocity { type fieldMinMax; libs (fieldFunctionObjects); mode magnitude; location no; fields (U); writeControl timeStep; writeInterval 1; log false; errors warn; }
+gustsimStop { type abort; libs (utilityFunctionObjects); file "<case>/gustsim.stop"; action writeNow; } }

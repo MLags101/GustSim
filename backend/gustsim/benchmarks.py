@@ -46,6 +46,78 @@ def normalized_error(measured,reference):
     if scale<=1e-12:raise ValueError('A nonzero reference scale is required')
     return float(np.max(np.abs(m-r))/scale)
 
+# ---- compressible references (supersonic.py in Slipstream, MIT; re-implemented with numpy) ----
+
+def oblique_shock_angle(mach,deflection_deg,gamma=1.4):
+    """Weak-solution shock angle (degrees) of the theta-beta-M relation for a wedge."""
+    theta=np.radians(deflection_deg)
+    if mach<=1 or theta<=0:raise ValueError('A supersonic Mach number and a positive deflection are required')
+    def deflection(beta):
+        return np.arctan(2/np.tan(beta)*(mach**2*np.sin(beta)**2-1)/(mach**2*(gamma+np.cos(2*beta))+2))
+    low,high=np.arcsin(1/mach)+1e-9,np.radians(89.999)
+    betas=np.linspace(low,high,4000);values=deflection(betas)
+    peak=int(np.argmax(values))
+    if values[peak]<theta:raise ValueError('The deflection exceeds the attached-shock limit: the shock detaches')
+    a,b=betas[0],betas[peak]
+    for _ in range(100):
+        mid=(a+b)/2
+        if deflection(mid)<theta:a=mid
+        else:b=mid
+    return float(np.degrees((a+b)/2))
+
+def _taylor_maccoll_cone(mach,beta,gamma,steps=4000):
+    """Cone half-angle (radians) whose attached conical shock stands at angle `beta` (radians)."""
+    delta=np.arctan(2/np.tan(beta)*(mach**2*np.sin(beta)**2-1)/(mach**2*(gamma+np.cos(2*beta))+2))
+    mn1=mach*np.sin(beta)
+    mn2=np.sqrt((1+0.5*(gamma-1)*mn1**2)/(gamma*mn1**2-0.5*(gamma-1)))
+    m2=mn2/np.sin(beta-delta)
+    speed=(2/((gamma-1)*m2**2)+1)**-0.5
+    state=np.array([speed*np.cos(beta-delta),-speed*np.sin(beta-delta)])
+    def rate(theta,s):
+        vr,vt=s;a=0.5*(gamma-1)*(1-vr*vr-vt*vt)
+        return np.array([vt,(vt*vt*vr-a*(2*vr+vt/np.tan(theta)))/(a-vt*vt)])
+    theta=beta;h=-beta/steps
+    while theta>1e-6:
+        k1=rate(theta,state);k2=rate(theta+h/2,state+h/2*k1);k3=rate(theta+h/2,state+h/2*k2);k4=rate(theta+h,state+h*k3)
+        following=state+h/6*(k1+2*k2+2*k3+k4)
+        if following[1]>=0:
+            # V_theta crosses zero on the cone surface: interpolate within the step.
+            return float(theta+h*(-state[1])/(following[1]-state[1]))
+        state=following;theta+=h
+    raise ValueError('The Taylor-Maccoll integration did not reach the cone surface')
+
+def conical_shock_angle(mach,cone_half_angle_deg,gamma=1.4):
+    """Attached conical-shock angle (degrees) for a cone at zero incidence (Taylor-Maccoll)."""
+    target=np.radians(cone_half_angle_deg)
+    if mach<=1 or target<=0:raise ValueError('A supersonic Mach number and a positive cone angle are required')
+    low=np.arcsin(1/mach)+1e-6;high=np.radians(85)
+    if _taylor_maccoll_cone(mach,high,gamma)<target:raise ValueError('The cone is too blunt for an attached shock')
+    for _ in range(60):
+        mid=(low+high)/2
+        if _taylor_maccoll_cone(mach,mid,gamma)<target:low=mid
+        else:high=mid
+    return float(np.degrees((low+high)/2))
+
+def shock_angle_from_samples(axial,radial,density,free_density,threshold=0.1,axial_range=None):
+    """Shock angle (degrees) from field samples alongside a wedge or cone: at each axial station
+    the outermost point compressed above free_density*(1+threshold) marks the shock, and
+    r = x tan(beta) is fitted through the apex (x and r measured from the apex). The largest
+    density gradient is often the base expansion, so measure alongside the body, not behind it."""
+    x,r,rho=(np.asarray(v,dtype=float) for v in (axial,radial,density))
+    compressed=rho>free_density*(1+threshold)
+    if axial_range is not None:compressed&=(x>=axial_range[0])&(x<=axial_range[1])
+    if compressed.sum()<3:raise ValueError('Too few compressed samples to locate the shock')
+    stations=np.unique(np.round(x[compressed],9))
+    xs,rs=[],[]
+    for station in stations:
+        mask=compressed&(np.abs(x-station)<1e-9)
+        xs.append(station);rs.append(r[mask].max())
+    xs,rs=np.asarray(xs),np.asarray(rs)
+    keep=xs>0
+    if keep.sum()<2:raise ValueError('Too few stations downstream of the apex')
+    slope=float(np.sum(xs[keep]*rs[keep])/np.sum(xs[keep]**2))
+    return float(np.degrees(np.arctan(slope)))
+
 # Gates compared with published data must say where the data came from.
 REFERENCE_DATA=('pptc','reference')
 
@@ -89,6 +161,24 @@ def evaluate(data):
         if len(data['resolutions'])!=3:raise ValueError('Provide three meshes in increasing resolution order')
         for metric in data['metrics']:
             check(metric,normalized_error([data['resolutions'][-2][metric]],[data['resolutions'][-1][metric]]),.05)
+    elif kind=='oblique_shock_wedge':
+        expected=oblique_shock_angle(data['mach'],data['wedge_deg'],data.get('gamma',1.4))
+        check('shock_angle',normalized_error([data['shock_angle_deg']],[expected]),.02)
+    elif kind=='conical_shock_cone':
+        expected=conical_shock_angle(data['mach'],data['cone_half_angle_deg'],data.get('gamma',1.4))
+        check('shock_angle',normalized_error([data['shock_angle_deg']],[expected]),.04)
+    elif kind=='low_mach_consistency':
+        # The compressible solver at low Mach (constant transport) against simpleFoam on one mesh.
+        for metric,value in data['incompressible'].items():
+            check(metric,normalized_error([data['compressible'][metric]],[value]),.02)
+    elif kind=='prandtl_glauert_trend':
+        # Subsonic thin-aerofoil scaling Cl(M) = Cl(M0) sqrt(1 - M0²) / sqrt(1 - M²) below the critical Mach.
+        points=sorted(data['points'],key=lambda p:p['mach'])
+        if len(points)<3 or points[-1]['mach']>=0.7:raise ValueError('Give three or more subsonic points below Mach 0.7')
+        base=points[0]
+        for point in points[1:]:
+            expected=base['cl']*np.sqrt(1-base['mach']**2)/np.sqrt(1-point['mach']**2)
+            check(f"M={point['mach']:g} cl",normalized_error([point['cl']],[expected]),.05)
     elif kind=='reference':
         # Cited experimental or high-fidelity values with a per-metric tolerance fixed in the gate
         # definition (benchmarks/README.md), e.g. cylinder_re100 St 3 %, Cd 5 %.

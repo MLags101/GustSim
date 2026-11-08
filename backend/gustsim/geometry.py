@@ -186,6 +186,28 @@ def adopt_surface(parent_id, filename, content, fidelity, operation):
                 extra={"geometry_fidelity": fidelity})
 
 
+PLAUSIBLE_SIZE_M = (0.005, 50.0)
+
+
+def unit_hint(extent_m, units):
+    """A unit suggestion when a mesh file's largest extent is implausible under the chosen unit
+    (a model exported in metres and read as millimetres is a fraction of a millimetre across).
+    Mesh formats carry no units, so this is a hint, never an automatic change. The suggestion
+    is the unit that puts the model closest to 0.3 m (log scale). After Slipstream (MIT)."""
+    low, high = PLAUSIBLE_SIZE_M
+    extent_m = float(extent_m)
+    if not extent_m > 0 or low <= extent_m <= high or units not in UNITS:
+        return None
+    raw = extent_m/UNITS[units]
+    options = [(abs(np.log10(raw*scale/0.3)), name) for name, scale in UNITS.items()
+               if name != units and low <= raw*scale <= high]
+    suggest = min(options)[1] if options else None
+    return {'size_m': extent_m, 'units': units, 'suggest': suggest,
+            'scale': UNITS[suggest]/UNITS[units] if suggest else None,
+            'detail': f'The model is {extent_m:.3g} m across in {units}, which is implausible'
+                      + (f'; it is {raw*UNITS[suggest]:.3g} m in {suggest}.' if suggest else '.')}
+
+
 def import_stl(filename, content, units):
     try:
         mesh = trimesh.load(io.BytesIO(content), file_type="stl", force="mesh", process=True)
@@ -194,7 +216,8 @@ def import_stl(filename, content, units):
     mesh.apply_scale(UNITS[units])
     groups = connected_groups(mesh)
     return save(mesh, groups, {int(g): f"surface_{g}" for g in np.unique(groups)}, filename,
-                operations=[{"import_units": units}], source=content, confirmed=True)
+                operations=[{"import_units": units}], source=content, confirmed=True,
+                extra={"unit_hint": unit_hint(mesh.extents.max(), units) if mesh.extents is not None else None})
 
 IMPORT_SUFFIXES = {".stl": "stl", ".obj": "obj", ".gltf": "gltf", ".glb": "glb", ".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges"}
 
@@ -248,7 +271,7 @@ def import_scene(filename, content, units, file_type):
     mesh = trimesh.util.concatenate(meshes)
     return save(mesh, np.asarray(groups), names, filename, source=content, confirmed=True,
                 operations=[{"import": file_type.upper(), "import_units": units}],
-                extra={"parts": parts, "component_schema_version": 1})
+                extra={"parts": parts, "component_schema_version": 1, "unit_hint": unit_hint(mesh.extents.max(), units)})
 
 
 def tessellation_deflection(shape, setting="auto"):

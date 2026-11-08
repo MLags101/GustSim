@@ -54,6 +54,20 @@ def external_v2_regular():
     return presets.generate(PresetRequest(geometry_id=g['id'], kind='aerodynamics', patches=names, speed=20, tier='regular'))['spec']
 
 
+def external_transonic():
+    g = geometry.add_primitive(Primitive(shape='sphere', radius=.1))
+    names = [p['name'] for p in g['patches']]
+    return presets.generate(PresetRequest(geometry_id=g['id'], kind='aerodynamics', patches=names, tier='basic',
+                                          regime='transonic', mach=0.8, altitude_m=0))['spec']
+
+
+def external_supersonic():
+    g = geometry.add_primitive(Primitive(shape='sphere', radius=.1))
+    names = [p['name'] for p in g['patches']]
+    return presets.generate(PresetRequest(geometry_id=g['id'], kind='aerodynamics', patches=names, tier='basic',
+                                          regime='supersonic', mach=2.0, altitude_m=10000))['spec']
+
+
 def as_v1(build):
     def v1():
         data = build()
@@ -65,7 +79,8 @@ def as_v1(build):
 # v1 cases pin the original compiler output; v2 cases pin the guided-setup defaults.
 CASES = {'external_sst': as_v1(external_sst), 'internal_laminar': as_v1(internal_laminar),
          'rotor_mrf': as_v1(rotor_mrf), 'static_rotor': as_v1(static_rotor),
-         'external_v2_regular': external_v2_regular, 'rotor_v2': rotor_mrf, 'internal_v2': internal_laminar}
+         'external_v2_regular': external_v2_regular, 'rotor_v2': rotor_mrf, 'internal_v2': internal_laminar,
+         'external_transonic': external_transonic, 'external_supersonic': external_supersonic}
 
 
 def compiled_files(root):

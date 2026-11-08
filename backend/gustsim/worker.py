@@ -30,6 +30,7 @@ CURRENT_LANE='compute'
 # nothing is executed through a shell.
 ALLOWED_PROGRAMS={'blockMesh','surfaceFeatureExtract','snappyHexMesh','checkMesh','decomposePar','reconstructPar',
     'reconstructParMesh','renumberMesh','potentialFoam','simpleFoam','pimpleFoam','interFoam','adjointOptimisationFoam',
+    'rhoSimpleFoam','rhoCentralFoam',
     'topoSet','setFields','mapFields','foamToVTK','createBaffles','mergeOrSplitBaffles','pvbatch','ffmpeg','mpirun'}
 
 def program_allowed(command):
@@ -340,8 +341,14 @@ def process_job(job,executor=None):
             with contextlib.suppress(Exception):
                 evidence=workflow.mesh_evidence(root,spec,False,False,False)
                 db.update(identifier,result={**db.run(identifier)['result'],'mesh_summary':evidence,'mesh_check':'failed','mesh_available':False})
-        db.update(identifier,status='failed',error=str(e))
-        db.event(identifier,{'message':str(e),'level':'error'})
+        from .failures import advise
+        advice=[]
+        with contextlib.suppress(Exception):advice=advise(root,e)
+        message=str(e)+(' Advice: '+' '.join(a['detail'] for a in advice[:2]) if advice else '')
+        db.update(identifier,status='failed',error=message)
+        if advice:
+            with contextlib.suppress(Exception):db.merge_result(identifier,{'failure_advice':advice})
+        db.event(identifier,{'message':message,'level':'error'})
         if spec is not None:
             with contextlib.suppress(Exception):schedule_retry(job,spec,e,root)
     finally:
@@ -396,10 +403,15 @@ def solve(identifier,executor,root,spec,timeout):
     parallel=spec.solver.processes>1
     sliding=v2 and spec.time.sliding_mesh
     freesurface=v2 and spec.free_surface is not None
+    compressible=v2 and spec.compressible is not None
     from .monitor import SolveMonitor
     monitor=SolveMonitor(identifier,root,spec) if v2 and not freesurface and not sliding else None
+    application='simpleFoam'
+    if compressible:
+        from .foam_compressible import application as compressible_application
+        application=compressible_application(spec)
     def solver(stage):
-        command=['mpirun','-np',str(spec.solver.processes),'simpleFoam','-parallel'] if parallel else ['simpleFoam']
+        command=['mpirun','-np',str(spec.solver.processes),application,'-parallel'] if parallel else [application]
         executor.run(identifier,command,root,stage,timeout(),monitor=monitor)
     if sliding:
         executor.run(identifier,['createBaffles','-overwrite'],root,'baffles',timeout())
@@ -426,6 +438,17 @@ def solve(identifier,executor,root,spec,timeout):
     elif sliding:
         command=['mpirun','-np',str(spec.solver.processes),'pimpleFoam','-parallel'] if parallel else ['pimpleFoam']
         executor.run(identifier,command,root,'sliding',timeout())
+    elif compressible:
+        # One stage from the uniform free stream. potentialFoam and the robust restart profile
+        # write incompressible fields and schemes, so neither applies here.
+        if spec.solver.initialise!='uniform' or spec.solver.numerics!='standard':
+            notes.append({'code':'numerics_profile','status':'info','detail':'Compressible solves start from the uniform free stream; the robust profile and potential-flow initialisation do not apply'})
+        solver('solve')
+        from .foam_compressible import supersonic, temperature_band
+        start=('started from rest, the free stream entering through the inflow faces' if supersonic(spec)
+               else 'temperature limited to %.4g–%.4g K (fvOptions limitTemperature)'%temperature_band(spec))
+        notes.append({'code':'compressible','status':'info','detail':
+            f"{application}, free-stream Mach {spec.mach():.3g} at {spec.compressible.pressure_pa:.6g} Pa and {spec.compressible.temperature_k:.5g} K; {start}. Experimental."})
     elif v2 and spec.solver.initialise=='potential':
         original=root/'0.orig'
         if not parallel and not original.exists():shutil.copytree(root/'0',original)
@@ -441,7 +464,7 @@ def solve(identifier,executor,root,spec,timeout):
             elif original.exists():
                 shutil.rmtree(root/'0',ignore_errors=True);shutil.copytree(original,root/'0')
             notes.append({'code':'initialisation','status':'info','detail':'Uniform initial field (potentialFoam failed; see logs/initialise.log)'})
-    if not freesurface and not sliding:
+    if not freesurface and not sliding and not compressible:
         end=foam.end_time(spec)
         if v2 and spec.solver.numerics=='robust':
             first=min(200,end)
@@ -462,7 +485,12 @@ def solve(identifier,executor,root,spec,timeout):
         folder=root/'processor0' if parallel else root
         times=[float(p.name) for p in folder.iterdir() if p.is_dir() and p.name.replace('.','',1).isdigit()]
         return max(times) if times else None
-    if monitor:monitor.finish(latest_time())
+    if monitor:
+        monitor.finish(latest_time())
+        if monitor.implausible:
+            # The fields are kept for inspection, but they are not a solution: fail the attempt.
+            # "solve failed" lets an auto-retry restart it with robust numerics as a new attempt.
+            raise RuntimeError(f"solve failed: implausible flow at iteration {monitor.implausible['iteration']:g}. {monitor.implausible['detail']}")
     if v2 and spec.time.mode=='transient' and not sliding and not freesurface:
         # Time-accurate continuation from the steady solution on the same mesh and case.
         from . import transient

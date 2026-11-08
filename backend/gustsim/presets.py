@@ -2,7 +2,7 @@
 import math
 import numpy as np
 from . import db, geometry, validation
-from .models import Boundary, Fluid, UseCase, Rotation, References, SimulationSpec
+from .models import Boundary, Compressible, Fluid, UseCase, Rotation, References, SimulationSpec
 
 
 def unit(v):
@@ -59,6 +59,24 @@ def place_ground(spec, bounds, ride_height, length=None):
     point = np.asarray(spec.domain.fluid_point, dtype=float); point[2] = bottom+min(0.5*height, length*.25)
     spec.domain.fluid_point = tuple(point)
     spec.environment.ride_height_m = ride_height
+
+
+def compressible_setup(spec, request):
+    """Free stream of a compressible preset: ISA altitude or (p, T); speed from the Mach number."""
+    if request.kind != 'aerodynamics':
+        raise ValueError('Compressible flow is available for external objects (aerodynamics) only')
+    if request.fluid != 'air':
+        raise ValueError('Compressible flow is for air')
+    atmosphere = {'altitude_m': request.altitude_m} if request.altitude_m is not None else {
+        key: value for key, value in (('pressure_pa', request.pressure_pa), ('temperature_k', request.temperature_k)) if value is not None}
+    block = Compressible(regime=request.regime, **atmosphere)
+    if request.mach is not None:
+        spec.flow.speed = request.mach*block.state()['speed_of_sound']
+    spec.compressible = block
+    spec.fluid = block.fluid(spec.fluid.dynamic_viscosity)
+    if request.regime == 'supersonic':
+        # One stage from the free stream, marched in time: early stopping does not apply.
+        spec.convergence.enabled = False
 
 
 def generate(request):
@@ -128,9 +146,16 @@ def generate(request):
         spec.boundaries += [Boundary(patch=p,kind='wall') for p in sorted(names)]
     spec.flow.alpha_deg=math.degrees(math.atan2(direction[2],direction[0]))
     spec.flow.beta_deg=math.degrees(math.asin(float(np.clip(direction[1],-1,1))))
+    if request.regime!='incompressible':
+        compressible_setup(spec,request)
     if request.kind!='pipe':
-        spec.domain.minimum=tuple(lo-length*3-np.maximum(-direction,0)*length*5)
-        spec.domain.maximum=tuple(hi+length*3+np.maximum(direction,0)*length*5)
+        if request.regime=='supersonic':
+            from .foam_compressible import supersonic_domain
+            minimum,maximum=supersonic_domain((lo,hi),direction,spec.mach(),length)
+            spec.domain.minimum,spec.domain.maximum=tuple(minimum),tuple(maximum)
+        else:
+            spec.domain.minimum=tuple(lo-length*3-np.maximum(-direction,0)*length*5)
+            spec.domain.maximum=tuple(hi+length*3+np.maximum(direction,0)*length*5)
         spec.domain.fluid_point=tuple(np.asarray(spec.domain.minimum)+length*.5)
     if request.ground!='none':
         # The ground is the bottom face of the wind tunnel, below the model by the ride height.

@@ -1081,6 +1081,77 @@ export interface components {
             ] | null;
         };
         /**
+         * Compressible
+         * @description Compressible air (experimental): transonic rhoSimpleFoam or supersonic rhoCentralFoam.
+         *
+         *     The free stream is one (p, T) pair: the ISA 1976 atmosphere at `altitude_m` when given,
+         *     otherwise the explicit values. SimulationSpec copies the derived density, viscosity and
+         *     speed of sound into `fluid`, so coefficients, the Reynolds number and the loads all use one
+         *     consistent state. `inviscid` solves the Euler equations (slip walls, no viscosity); it is
+         *     for shock-angle checks, not for drag.
+         */
+        Compressible: {
+            /** Altitude M */
+            altitude_m?: number | null;
+            /**
+             * Flow Throughs
+             * @default 3
+             */
+            flow_throughs: number;
+            /**
+             * Gamma
+             * @default 1.4
+             */
+            gamma: number;
+            /**
+             * Gas Constant
+             * @default 287.05287
+             */
+            gas_constant: number;
+            /**
+             * Inviscid
+             * @default false
+             */
+            inviscid: boolean;
+            /**
+             * Max Courant
+             * @default 0.4
+             */
+            max_courant: number;
+            /**
+             * Prandtl
+             * @default 0.71
+             */
+            prandtl: number;
+            /**
+             * Prandtl Turbulent
+             * @default 0.85
+             */
+            prandtl_turbulent: number;
+            /**
+             * Pressure Pa
+             * @default 101325
+             */
+            pressure_pa: number;
+            /**
+             * Regime
+             * @default transonic
+             * @enum {string}
+             */
+            regime: "transonic" | "supersonic";
+            /**
+             * Temperature K
+             * @default 288.15
+             */
+            temperature_k: number;
+            /**
+             * Transport
+             * @default sutherland
+             * @enum {string}
+             */
+            transport: "sutherland" | "const";
+        };
+        /**
          * Convergence
          * @description Force-history convergence detection and averaging (a stop condition when enabled).
          *
@@ -1708,6 +1779,8 @@ export interface components {
         };
         /** PresetRequest */
         PresetRequest: {
+            /** Altitude M */
+            altitude_m?: number | null;
             /**
              * Axis
              * @default [
@@ -1787,6 +1860,8 @@ export interface components {
                 number,
                 number
             ];
+            /** Mach */
+            mach?: number | null;
             /**
              * Origin
              * @default [
@@ -1812,6 +1887,14 @@ export interface components {
             outlet_pressure_pa: number;
             /** Patches */
             patches?: string[];
+            /** Pressure Pa */
+            pressure_pa?: number | null;
+            /**
+             * Regime
+             * @default incompressible
+             * @enum {string}
+             */
+            regime: "incompressible" | "transonic" | "supersonic";
             /**
              * Ride Height M
              * @default 0
@@ -1827,6 +1910,8 @@ export interface components {
              * @default 10
              */
             speed: number;
+            /** Temperature K */
+            temperature_k?: number | null;
             /**
              * Tier
              * @default custom
@@ -2141,6 +2226,7 @@ export interface components {
         SimulationSpec: {
             /** Boundaries */
             boundaries?: components["schemas"]["Boundary"][];
+            compressible?: components["schemas"]["Compressible"] | null;
             convergence?: components["schemas"]["Convergence"];
             design?: components["schemas"]["DesignAdvice"];
             domain?: components["schemas"]["Domain"];

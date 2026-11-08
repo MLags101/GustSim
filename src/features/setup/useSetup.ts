@@ -15,7 +15,13 @@ export interface Intent {
   ground?: 'none' | 'static' | 'moving' | 'slip'; ride_height_m?: number; waterline_z?: number;
   /** 'auto': axis and centre follow detection from the selected rotating parts; 'manual': user-set. */
   axis_mode?: 'auto' | 'manual';
+  /** Compressible air (experimental, objects in air): the free stream is a Mach number and an
+   *  ISA altitude, or explicit pressure and temperature. */
+  regime?: Regime; mach?: number; atmosphere?: 'isa' | 'custom'; altitude_m?: number; pressure_pa?: number; temperature_k?: number;
 }
+export type Regime = 'incompressible' | 'transonic' | 'supersonic';
+export const compressible = (intent: Intent | undefined) =>
+  !!intent && intent.kind === 'aerodynamics' && intent.fluid === 'air' && !!intent.regime && intent.regime !== 'incompressible';
 export interface WheelElement { name: string; patches: string[]; center: Vec3; axis: Vec3; radius: number; rotating: boolean }
 export interface PorousElement { name: string; center: Vec3; axis: Vec3; up: Vec3; width_m: number; height_m: number; thickness_m: number; curve: [[number, number], [number, number]]; transverse_factor?: number }
 export interface OpeningElement { patch: string; kind: 'inflow_velocity' | 'inflow_flow_rate' | 'total_pressure' | 'outflow_flow_rate' | 'outflow_pressure'; value: number }
@@ -83,7 +89,10 @@ function presetRequest(geometryId: string, intent: Intent) {
     flow_rate: intent.flow_rate, inlet_pressure_pa: intent.inlet_pressure_pa, outlet_pressure_pa: intent.outlet_pressure_pa,
     patches: intent.patches, origin: intent.origin, axis: intent.axis, rpm: intent.rpm, tier: intent.tier === 'custom' ? 'custom' : intent.tier,
     fluid: intent.fluid === 'multiphase' ? 'air' : intent.fluid,
-    ground: intent.kind === 'aerodynamics' ? intent.ground || 'none' : 'none', ride_height_m: intent.ride_height_m || 0 };
+    ground: intent.kind === 'aerodynamics' ? intent.ground || 'none' : 'none', ride_height_m: intent.ride_height_m || 0,
+    ...(compressible(intent) ? { regime: intent.regime, mach: intent.mach ?? (intent.regime === 'supersonic' ? 2 : 0.8),
+      ...(intent.atmosphere === 'custom' ? { pressure_pa: intent.pressure_pa ?? 101325, temperature_k: intent.temperature_k ?? 288.15 }
+        : { altitude_m: intent.altitude_m ?? 0 }) } : {}) };
 }
 
 function applyOverrides(base: Spec, overrides: Overrides, attestation: Attestation | undefined, previewKey: string, projectId: string, name: string, tier: Tier, intent?: Intent, processes?: number, earlyStopDefault?: boolean): Spec {
@@ -103,7 +112,8 @@ function applyOverrides(base: Spec, overrides: Overrides, attestation: Attestati
   else delete spec.free_surface;
   if (overrides.auto_retry !== undefined) spec.solver.auto_retry = overrides.auto_retry;
   // Early stopping: the user's choice, else on by default once the capability is core.
-  const earlyStop = overrides.early_stop ?? earlyStopDefault;
+  // The time-marching supersonic solver marches a fixed number of flow-throughs: no early stop.
+  const earlyStop = spec.compressible?.regime === 'supersonic' ? false : overrides.early_stop ?? earlyStopDefault;
   if (earlyStop !== undefined) spec.convergence = { ...(spec.convergence || {}), enabled: earlyStop };
   if (tier === 'custom' && overrides.mesh) Object.assign(spec.mesh, overrides.mesh, { tier: 'custom' });
   const e = overrides.elements || {};

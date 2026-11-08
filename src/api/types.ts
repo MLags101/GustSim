@@ -23,6 +23,8 @@ export interface Geometry {
   id: string; parent_id: string | null; filename: string; sha256: string; units: string; units_confirmed: boolean;
   bounds: [Vec3, Vec3]; dimensions: Vec3; triangles: number; vertices: number; patches: Patch[]; parts?: Part[];
   operations: any[]; diagnostics: Record<string, any>; geometry_fidelity?: 'wrapped' | 'imported'; wrap?: { detail?: string };
+  /** Mesh formats carry no units: set when the size is implausible under the chosen unit. */
+  unit_hint?: { size_m: number; units: string; suggest: string | null; scale: number | null; detail: string } | null;
   patch_mapping?: Record<string, string[]>; cad_valid?: boolean; sample?: string;
   /** Demo models carry a ready setup (intent fields and overrides) the setup page starts from. */
   sample_setup?: { intent?: Record<string, unknown>; overrides?: Record<string, unknown> };
@@ -63,7 +65,9 @@ export interface Layer {
   id: string; kind: 'surface' | 'lines' | 'isosurface' | 'streamlines' | 'section_stack' | 'animation'; url?: string; bytes?: number; cells?: number; points?: number;
   /** Transient animation: per-frame cell values (frames x cells, float32 little-endian) at `url`. */
   frames?: { times_s: number[]; url: string; array: string; association: 'cell'; count: number; values_per_frame: number; unit: string | null; range: [number, number]; bytes: number };
-  arrays: ArrayInfo[]; default?: boolean; iso?: { array: string; value: number; normalized?: number; unit?: string }; color_by?: string;
+  arrays: ArrayInfo[]; default?: boolean; iso?: { array: string; value: number; normalized?: number; unit?: string; compression?: number }; color_by?: string;
+  /** Layers shown together under one volume mode (compressible shock surfaces). */
+  group?: string;
   orientation?: 'horizontal' | 'vertical'; offset?: number; axis?: 'x' | 'y' | 'z'; maturity?: string;
   items?: { index: number; position_m: number; url: string; bytes: number; cells: number }[];
   blobs?: { area_m2: number; centroid: Vec3; min: Vec3; max: Vec3 }[]; patch_names?: string[];

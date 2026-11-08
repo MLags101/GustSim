@@ -15,7 +15,7 @@ import { DesignEditor, OpeningsEditor, RadiatorsEditor, RotorsEditor, WheelsEdit
 import { BatchDialog } from '../batches/BatchDialog';
 import { RotorCard } from './RotorCard';
 import { useAgentBridge } from '../../agent/BrowserTools';
-import { useSetup, type SetupState, type Tier } from './useSetup';
+import { compressible as isCompressible, useSetup, type Regime, type SetupState, type Tier } from './useSetup';
 
 function Step({ n, id, title, description, children, aside }: { n: number; id: string; title: string; description?: string; children: ReactNode; aside?: ReactNode }) {
   return <section id={id} className="card scroll-mt-3" data-tour={`setup-${id}`}>
@@ -76,7 +76,12 @@ function ModelSection({ s, hidden, setHidden, transform, setTransform }: { s: Se
       {geometry.geometry_fidelity === 'wrapped' && <Badge tone="warn" title={geometry.wrap?.detail}>Wrapped approximation</Badge>}
     </div>
     <GeometryHealth geometry={geometry} />
-    {candidate ? <Notice tone="active" title="Prepared revision ready">
+    {geometry.unit_hint && <Notice tone="warn" title="Check the units">
+      {geometry.unit_hint.detail} Mesh files carry no units.
+      {geometry.unit_hint.suggest && geometry.unit_hint.scale && <div className="mt-2"><button className="btn-primary btn-sm" disabled={!!busy}
+        onClick={() => prepare({ scale: geometry.unit_hint!.scale }, 'Rescaling', true)}>Read as {geometry.unit_hint.suggest}</button></div>}
+    </Notice>}
+    {candidate ?<Notice tone="active" title="Prepared revision ready">
       Triangles {geometry.triangles.toLocaleString()} → {candidate.triangles.toLocaleString()}; open edges {geometry.diagnostics.open_edges} → {candidate.diagnostics.open_edges}; {candidate.diagnostics.watertight ? 'closed surface' : 'still open'}.
       {candidate.geometry_fidelity === 'wrapped' && ' This is a wrapped approximation: loads will be computed on the wrap.'}
       <div className="mt-2 flex gap-2"><button className="btn-primary btn-sm" onClick={() => { s.switchRevision(candidate); setCandidate(null); }}>Use this revision</button><button className="btn-secondary btn-sm" onClick={() => setCandidate(null)}>Keep the original</button></div>
@@ -153,10 +158,39 @@ function TypeSection({ s }: { s: SetupState }) {
         </div>}
         <Field label="Turbulence"><Segmented label="Turbulence" value={intent.turbulence} onChange={(turbulence) => s.setIntent({ turbulence })} options={[
           { value: 'kOmegaSST', label: 'k–ω SST' }, { value: 'laminar', label: 'Laminar' }]} /></Field>
+        {intent.kind === 'aerodynamics' && intent.fluid === 'air' && <RegimeFields s={s} />}
       </div>
-      <p className="hint">Steady RANS (k–ω SST, fully turbulent, wall functions) predicts time-averaged loads. Transition, compressibility and cavitation are outside this solver template.</p>
+      <p className="hint">Steady RANS (k–ω SST, fully turbulent, wall functions) predicts time-averaged loads. Compressible air is an experimental regime for objects in air; transition and cavitation are outside this solver template.</p>
     </div>
   </Step>;
+}
+
+const REGIME_HINT: Record<Regime, string> = {
+  incompressible: 'Up to about Mach 0.3. Density is constant.',
+  transonic: 'Experimental: rhoSimpleFoam, Mach 0.3 to 1.2. Density, temperature and weak shocks are solved; no rotors or ground.',
+  supersonic: 'Experimental: rhoCentralFoam marches in time to a settled flow, Mach 1.05 and above, with shock refinement along the Mach cone.',
+};
+
+function RegimeFields({ s }: { s: SetupState }) {
+  const intent = s.intent!;
+  const regime = intent.regime || 'incompressible';
+  const atmosphere = intent.atmosphere || 'isa';
+  return <div className="space-y-3 sm:col-span-2">
+    <Field label={<span className="flex items-center gap-2">Compressibility {regime !== 'incompressible' && <ExperimentalBadge />}</span>} hint={REGIME_HINT[regime]}>
+      <Segmented label="Compressibility" value={regime} onChange={(next) => s.setIntent({ regime: next, mach: intent.mach ?? (next === 'supersonic' ? 2 : 0.8), ground: next === 'incompressible' ? intent.ground : 'none' })} options={[
+        { value: 'incompressible', label: 'Incompressible' }, { value: 'transonic', label: 'Transonic' }, { value: 'supersonic', label: 'Supersonic' }]} />
+    </Field>
+    {regime !== 'incompressible' && <div className="grid gap-3 sm:grid-cols-3">
+      <Field label="Free stream"><Segmented label="Free stream" value={atmosphere} onChange={(next) => s.setIntent({ atmosphere: next })} options={[
+        { value: 'isa', label: 'Standard atmosphere' }, { value: 'custom', label: 'Pressure and temperature' }]} /></Field>
+      {atmosphere === 'isa'
+        ? <NumberField label="Altitude" unit="m" value={intent.altitude_m ?? 0} min={-500} max={47000} step={500} onChange={(altitude_m) => s.setIntent({ altitude_m })} hint="ISA 1976, up to 47 km." />
+        : <>
+          <NumberField label="Static pressure" unit="Pa" value={intent.pressure_pa ?? 101325} min={1} step={1000} onChange={(pressure_pa) => s.setIntent({ pressure_pa })} hint="Absolute." />
+          <NumberField label="Static temperature" unit="K" value={intent.temperature_k ?? 288.15} min={100} max={1000} step={5} onChange={(temperature_k) => s.setIntent({ temperature_k })} />
+        </>}
+    </div>}
+  </div>;
 }
 
 function FlowSection({ s }: { s: SetupState }) {
@@ -165,7 +199,11 @@ function FlowSection({ s }: { s: SetupState }) {
   const patches = geometry.patches.map((p) => ({ value: p.name, label: p.name }));
   return <Step n={3} id="incident-flow" title={intent.kind === 'pipe' ? 'Flow through the model' : intent.kind === 'propeller' ? 'Rotor and inflow' : 'Speed and direction'}>
     {intent.kind === 'aerodynamics' && <>
-      <QuantityField label="Travel speed" quantity="speed" value={intent.speed} min={0} onChange={(speed) => s.setIntent({ speed })} />
+      {isCompressible(intent)
+        ? <NumberField label="Flight Mach number" value={intent.mach ?? (intent.regime === 'supersonic' ? 2 : 0.8)} min={0.05} max={6} step={0.05}
+            onChange={(mach) => s.setIntent({ mach })}
+            hint={(s.spec as any)?.flow?.speed ? `${significant((s.spec as any).flow.speed, 4)} m/s at a speed of sound of ${significant((s.spec as any).fluid.speed_of_sound, 4)} m/s.` : undefined} />
+        : <QuantityField label="Travel speed" quantity="speed" value={intent.speed} min={0} onChange={(speed) => s.setIntent({ speed })} />}
       <Field label="Direction of travel" hint="The model moves this way; air comes from the opposite side. Arrows in the 3D view show the incoming flow.">
         <div className="flex flex-wrap gap-1.5">{DIRECTIONS.map(([label, direction, lift]) => <button key={label} className={cx('btn-secondary btn-sm', same(intent.direction, direction) && 'border-accent bg-accent-soft text-accent-ink')} onClick={() => s.setIntent({ direction, lift_axis: lift })}>{label}</button>)}</div>
       </Field>
@@ -293,6 +331,8 @@ function ReviewSection({ s }: { s: SetupState }) {
     ['Fluid', `${spec.fluid.name === 'water' ? 'Water' : 'Air'} · ρ ${significant(spec.fluid.density, 4)} kg/m³ · μ ${significant(spec.fluid.dynamic_viscosity, 3)} Pa·s`],
     ['Flow', `${formatQuantity('speed', spec.flow.speed, units.speed)} · ${spec.flow.turbulence === 'laminar' ? 'laminar' : 'k–ω SST'}`],
     ['Reynolds number', report?.reynolds ? significant(report.reynolds, 3) : '—'],
+    ...(spec.compressible ? [['Free stream', `Mach ${significant(spec.flow.speed / spec.fluid.speed_of_sound, 3)} · ${significant(spec.compressible.pressure_pa / 1000, 4)} kPa · ${significant(spec.compressible.temperature_k, 4)} K`] as [string, string],
+      ['Regime', `${spec.compressible.regime === 'supersonic' ? 'Supersonic · rhoCentralFoam' : 'Transonic · rhoSimpleFoam'} · experimental`] as [string, string]] : []),
     ['Wind tunnel', spec.domain.maximum.map((v: number, i: number) => significant(v - spec.domain.minimum[i], 3)).join(' × ') + ' m'],
     ['Reference area · length', `${significant(spec.references.area, 4)} m² · ${significant(spec.references.length, 4)} m`],
   ] : [];

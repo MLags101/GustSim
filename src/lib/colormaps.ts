@@ -1,6 +1,6 @@
 /** Colormaps as control points (t in [0,1], RGB 0–1). The legend samples the same lookup
  *  table the viewer uses, so the two can never disagree. */
-export type ColormapId = 'cool_to_warm' | 'rainbow' | 'viridis' | 'cividis' | 'reds' | 'advice' | 'noise' | 'grey';
+export type ColormapId = 'cool_to_warm' | 'rainbow' | 'viridis' | 'cividis' | 'reds' | 'advice' | 'noise' | 'grey' | 'mach' | 'schlieren';
 export interface Colormap { id: ColormapId; label: string; points: [number, number, number, number][]; diverging?: boolean }
 
 const hex = (value: string): [number, number, number] => {
@@ -18,6 +18,14 @@ export const COLORMAPS: Record<ColormapId, Colormap> = {
   advice: { id: 'advice', label: 'Design advice (inward / outward)', diverging: true, points: from(['#4053c5', '#d7d5f7', '#f6d4e6', '#ba1b2f']) },
   noise: { id: 'noise', label: 'Noise (magenta to red)', points: from(['#f5c2ff', '#e040fb', '#d81b60', '#b71c1c']) },
   grey: { id: 'grey', label: 'Grey', points: from(['#4b5563', '#e5e7eb']) },
+  // Subsonic blues and supersonic warm colours with a sharp white band at the middle of the
+  // range: Mach 1 on the default 0–2 range, so the sonic line stands out.
+  mach: { id: 'mach', label: 'Mach (sonic at mid-range)', points: [[0, 0.07, 0.19, 0.45], [0.3, 0.2, 0.5, 0.85], [0.48, 0.75, 0.88, 0.98], [0.5, 0.98, 0.98, 0.98],
+    [0.52, 0.99, 0.9, 0.55], [0.7, 0.96, 0.55, 0.18], [1, 0.6, 0.05, 0.08]] },
+  // Numerical schlieren: white where the density is uniform, darkening quickly with its gradient
+  // (an exponential-looking ramp, as in optical schlieren photographs).
+  schlieren: { id: 'schlieren', label: 'Schlieren (grey)', points: [[0, 0.97, 0.97, 0.97], [0.05, 0.78, 0.78, 0.78], [0.15, 0.5, 0.5, 0.5],
+    [0.35, 0.24, 0.24, 0.24], [1, 0.03, 0.03, 0.03]] },
 };
 
 export function sample(map: Colormap, t: number): [number, number, number] {

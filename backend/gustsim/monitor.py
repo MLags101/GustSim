@@ -75,6 +75,12 @@ def segments(case, pattern):
         yield path, tail.rows()
 
 
+def time_marching(spec):
+    """rhoCentralFoam: its tables are indexed by simulated time, not by iteration."""
+    compressible = getattr(spec, 'compressible', None)
+    return compressible is not None and compressible.regime == 'supersonic'
+
+
 def rotor_monitored(spec):
     """True when the convergence signals include the rotor's thrust and torque."""
     return bool(spec.rotation.enabled)
@@ -128,6 +134,14 @@ class SolveMonitor:
         self.rotor_force = Tail(case, 'postProcessing/rotorLoads/*/force.dat')
         self.rotor_moment = Tail(case, 'postProcessing/rotorLoads/*/moment.dat')
         self.rotor_forces, self.rotor_moments, self.waiting = {}, {}, []
+        # Plausibility guard (guards.py): runs whether or not early stopping is enabled.
+        from .guards import Guard, reference_speed
+        self.guard = Guard(reference_speed(spec), spec.solver.iterations, spec.references.area, spec.fluid.density)
+        self.peaks = Tail(case, 'postProcessing/peakVelocity/*/fieldMinMax.dat')
+        self.peak_index = None
+        # rhoCentralFoam rows are simulated seconds; the guard counts time steps instead.
+        self.marching = time_marching(spec)
+        self.force_steps = self.peak_steps = 0
 
     def restart_detection(self):
         """Start convergence detection afresh (after the robust startup stage)."""
@@ -166,12 +180,37 @@ class SolveMonitor:
         self.waiting = keep[-5000:]
         return ready
 
+    def _check_peaks(self):
+        from .guards import peak_column
+        for values, _ in self.peaks.rows():
+            if self.peak_index is None:
+                header = residual_columns(self.peaks.path)
+                index = peak_column(header)
+                # Without a readable header, `location no` rows are (time, min, max).
+                self.peak_index = index if index is not None else 2
+            if len(values) > self.peak_index:
+                self.peak_steps += 1
+                self.guard.add_peak(self.peak_steps if self.marching else values[0], values[self.peak_index])
+
+    @property
+    def implausible(self):
+        """The guard's verdict, or None while the flow is plausible (or the guard is inactive)."""
+        return self.guard.verdict
+
     def __call__(self, elapsed=None):
         for iteration, force, rotor in self._ready_rows():
             signals = monitored(self.spec, {'iteration': iteration, 'force': force}, rotor)
             self.pending_forces.append({'iteration': iteration, **{k: round(v, 9) for k, v in signals.items()}})
+            self.force_steps += 1
+            self.guard.add_force(self.force_steps if self.marching else iteration, force)
             if self.enabled:
                 self.detector.add(iteration, signals)
+        self._check_peaks()
+        if self.guard.verdict and not self.hold and not self.stop_requested:
+            self.stop_requested = True
+            db.event(self.run_id, {'type': 'guard', 'stage': 'solve', 'level': 'error', **self.guard.verdict})
+            self.publish()
+            return 'stop'
         for values, line in self.residuals.rows():
             if self.columns is None:
                 self.columns = residual_columns(self.residuals.path)
@@ -210,9 +249,13 @@ class SolveMonitor:
         self()
         self.publish()
         by = None
-        if self.stop_requested:
+        if self.guard.verdict:
+            by = 'implausible_flow'
+        elif self.stop_requested:
             by = 'runaway_stopped' if self.detector.state == 'runaway' else 'force_convergence'
         summary = self.detector.summary(stop_by=by, final_iteration=final_iteration)
+        summary['guard'] = {'active': self.guard.active, 'reference_speed_m_s': self.guard.speed or None,
+                            'factor': self.guard.factor, 'verdict': self.guard.verdict}
         target = self.case / 'results' / 'convergence.json'
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(summary, indent=2), encoding='utf-8')
@@ -226,11 +269,25 @@ def assess(case, spec, history):
     are always available; it never stops anything."""
     detector = Detector(spec.convergence, floors(spec), cap=float('inf'))
     rotor = rotor_loads_by_iteration(case, spec)
+    # A time-marching solver's tables are indexed by simulated seconds: judge them per time step
+    # and express the result in seconds again (Detector.retime).
+    marching = time_marching(spec)
+    times = []
     for row in history:
         load = rotor.get(row['iteration'])
         if rotor and load is None:
             continue  # keep one consistent signal set: thrust and torque need the rotor row
-        detector.add(row['iteration'], monitored(spec, row, load))
+        if marching:
+            if times and row['iteration'] <= times[-1]:
+                continue
+            times.append(row['iteration'])
+            detector.add(len(times), monitored(spec, row, load))
+        else:
+            detector.add(row['iteration'], monitored(spec, row, load))
+    if marching:
+        if detector.state == 'searching':
+            detector.state = 'iteration_limit'
+        return detector.retime(times) if times else detector
     # A solve that ended on its own residual targets is judged on its loads even when it was
     # shorter than the detector's minimum history (fast, attached-flow cases).
     log = case/'logs'/'solve.log'

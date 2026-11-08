@@ -37,8 +37,10 @@ parser.add_argument('--iterations',type=int,help='Override the 40-iteration smok
 parser.add_argument('--transient',action='store_true',help='v2: steady start, then pimpleFoam with time averaging and animation frames (external)')
 parser.add_argument('--adjoint',action='store_true',help='v2: adjoint design-advice sensitivity after the steady solve (external, no rotating parts)')
 parser.add_argument('--morph',action='store_true',help='v2: one design box and a short shape morph; implies --adjoint')
+parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
 parser.add_argument('--compile-only',action='store_true',help='Validate and write the case without OpenFOAM (any OS)')
 args=parser.parse_args()
+if args.compressible and args.mode!='external':raise SystemExit('--compressible needs --mode external')
 if args.wheels or args.onground:
     if args.mode!='external':raise SystemExit('--onground and --wheels need --mode external')
 if args.multi_mrf:args.mode='rotor'
@@ -47,7 +49,7 @@ elements=bool(args.onground or args.wheels or args.multi_mrf or args.porous or a
 if args.transient and args.mode!='external':raise SystemExit('--transient needs --mode external')
 if args.morph:args.adjoint=True
 if args.adjoint and args.mode!='external':raise SystemExit('--adjoint needs --mode external')
-v2=args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint
+v2=args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint or bool(args.compressible)
 
 
 def two_spheres():
@@ -96,9 +98,21 @@ if args.onground or args.wheels:
     request=PresetRequest(geometry_id=g['id'],kind='aerodynamics',speed=1,ground=args.onground or 'moving',
                           ride_height_m=0 if args.wheels else .02,patches=patches)
     s=SimulationSpec.model_validate(presets.generate(request)['spec']);s.use_case.confirmed=True;s.use_case.references_confirmed=True
+elif args.compressible:
+    # The preset derives the free stream (sea-level ISA) and, for supersonic, the compact domain.
+    request=PresetRequest(geometry_id=g['id'],kind='aerodynamics',patches=patches,regime=args.compressible,
+                          mach=.8 if args.compressible=='transonic' else 2.0,altitude_m=0,turbulence='laminar',tier='basic')
+    s=SimulationSpec.model_validate(presets.generate(request)['spec']);s.use_case.confirmed=True;s.use_case.references_confirmed=True
 else:
     s=validation.defaults(g['id'])
-s.name='Runtime smoke test';coarse(s)
+s.name='Runtime smoke test'
+if args.compressible:
+    # About 0.3 M cells: the 20-cell smoke background resolves the sphere with a handful of cells.
+    s.flow.turbulence='laminar';s.solver.processes=args.processes;s.solver.iterations=args.iterations or 400
+    s.mesh.tier='custom';s.mesh.base_cells=40;s.mesh.surface_level=3;s.mesh.feature_level=3;s.mesh.body_level=2;s.mesh.layers=0
+    if args.compressible=='supersonic':s.compressible.flow_throughs=1.5
+    s=SimulationSpec.model_validate(s.model_dump())
+else:coarse(s)
 if args.mode=='internal':
     s.mode='internal';s.domain.minimum=(-.3,-.2,-.2);s.domain.maximum=(.3,.2,.2);s.domain.fluid_point=(0,0,0)
     mesh,groups=geometry.load(g['id']);s.boundaries=[]
@@ -184,6 +198,12 @@ if r['status']!='completed':
         if finding.get('status') in ('fail','review','unavailable'):print('FINDING',json.dumps(finding))
     summary=r['result'].get('mesh_summary') or {}
     print('MESH',json.dumps({k:v for k,v in summary.items() if k not in ('history','sections')},default=str)[:3000])
+    log=config.DATA/'runs'/r['id']/'logs'/'solve.log'
+    if log.is_file():
+        lines=log.read_text(errors='replace').splitlines()
+        # The solver's own last lines come before the stack trace of a crash.
+        end=next((i for i,line in enumerate(lines) if '#0' in line or 'Process received signal' in line),len(lines))
+        print('SOLVE LOG (before the end)\n'+'\n'.join(lines[max(0,end-50):end]))
     raise SystemExit(1)
 root=config.DATA/'runs'/r['id']
 if args.parallel_mesh:
@@ -234,6 +254,12 @@ if v2 and not args.static:
     if any(b.kind in ('wall','moving_wall','rotating_wall') for b in s.boundaries):
         assert any(layer['id']=='surface' for layer in built['layers']),built['missing']
     assert (root/'results/report.pdf').is_file(),'the PDF report was not built'
+    if args.compressible:
+        stacks=[layer for layer in built['layers'] if layer.get('kind')=='section_stack']
+        names={array['name'] for layer in stacks for array in layer['arrays']}
+        print('Compressible section arrays:',sorted(names & {'Ma','T','rho','p0_ratio','density_gradient'}))
+        assert {'Ma','T','p0_ratio'} <= names,'the package did not derive the compressible fields'
+        print('Shock layers:',[layer['id'] for layer in built['layers'] if layer.get('group')=='shocks'])
 if elements:
     result=json.loads((root/'results/elements.json').read_text())
     print(json.dumps(result,indent=2))

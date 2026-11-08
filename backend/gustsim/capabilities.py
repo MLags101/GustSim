@@ -31,6 +31,10 @@ CAPABILITIES = {
     'transient': {'label': 'Transient incompressible (pimpleFoam)', 'maturity': 'experimental', 'gates': ['cylinder_re100', 'square_cylinder'], 'probe': ['pimpleFoam']},
     'free_surface': {'label': 'Free surface (interFoam VOF)', 'maturity': 'experimental', 'gates': ['hydrostatic_box', 'dtc_resistance'], 'probe': ['interFoam', 'setFields']},
     'ami': {'label': 'Sliding mesh (cyclicAMI)', 'maturity': 'experimental', 'gates': ['pptc'], 'probe': ['pimpleFoam', 'createBaffles']},
+    'compressible_transonic': {'label': 'Transonic compressible flow (rhoSimpleFoam)', 'maturity': 'experimental',
+                               'gates': ['low_mach_consistency', 'prandtl_glauert_trend', 'rae2822'], 'probe': ['rhoSimpleFoam']},
+    'compressible_supersonic': {'label': 'Supersonic compressible flow (rhoCentralFoam)', 'maturity': 'experimental',
+                                'gates': ['oblique_shock_wedge', 'conical_shock_cone'], 'probe': ['rhoCentralFoam']},
     'noise_proxy': {'label': 'Noise clouds (Proudman estimate)', 'kind': 'output', 'maturity': 'qualitative', 'gates': [], 'probe': ['simpleFoam']},
     'video': {'label': 'Animation video export', 'kind': 'output', 'maturity': 'core', 'gates': [], 'probe': ['ffmpeg']},
 }
@@ -60,7 +64,11 @@ def probe_runtime(which=shutil.which):
 
 def capabilities_used(spec):
     """Capabilities a configuration depends on. Accepts a SimulationSpec."""
-    used = ['steady_internal' if spec.mode == 'internal' else 'steady_external']
+    compressible = getattr(spec, 'compressible', None)
+    if compressible is not None:
+        used = ['compressible_' + compressible.regime]
+    else:
+        used = ['steady_internal' if spec.mode == 'internal' else 'steady_external']
     elements = getattr(spec, 'elements', None)
     environment = getattr(spec, 'environment', None)
     zones = len(elements.rotating_zones) if elements else 0

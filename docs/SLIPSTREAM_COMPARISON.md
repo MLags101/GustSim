@@ -163,3 +163,29 @@ Recorded for completeness; acting on it is optional and separate from the priori
 Contributing the STEP importer upstream would put the strongest part of this codebase in front
 of real users quickly. It is not exclusive with continuing GustSim, and it is the piece most
 worth preserving if GustSim stalls.
+
+## Update, 2026-11-08
+
+This compares GustSim with Slipstream at commit `11a127c`, 2026-09-22. Several priorities above are done:
+
+| Priority | Status |
+|---|---|
+| 2. Parallel snappyHexMesh | Done (`worker.build_mesh`) |
+| 2. Auto-stop on load convergence | Done; promoted to core after `early_stop_consistency` passed |
+| 2. potentialFoam initialisation | Done (opt-in, and used by the divergence retry) |
+| 3. Mesh-independence sweep | Planned as phase 5, with GCI |
+| 4. Layer feasibility | Done (`validation.layer_plan`) |
+| 7. CI | Added. A LICENSE is still the owner's decision |
+
+At the user's direction, the "Deferred: anything compressible" line no longer stands. GustSim now has experimental transonic and supersonic air (`foam_compressible.py`). It is built from Slipstream's v2606 dictionaries, with four changes:
+- One consistent ISA free stream. Slipstream kept ρ at 1.225 whatever the temperature.
+- Mach, temperature, total-pressure and schlieren fields.
+- Shock-cone refinement.
+- Two start-up fixes found on the pinned image: supersonic runs start from rest, and transonic runs have a temperature band.
+
+The fixes matter because Slipstream's uniform supersonic start fails the same way on any second-order scheme (see `VALIDATION.md`).
+
+The remaining inheritance plan:
+- graphics (flowing-dash streamlines, rim-glow isosurfaces, slice sweeps, rotor gizmos);
+- an auto-stopping mesh study with GCI;
+- actuator disks with motor detection and a trim solver that also balances pitching moment.

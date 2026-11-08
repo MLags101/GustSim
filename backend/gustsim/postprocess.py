@@ -16,6 +16,7 @@ def main():
     request=json.loads(Path(sys.argv[3]).read_text()) if len(sys.argv)>3 else {"kind":"surface","field":"pressure_pa"}
     sys.path.insert(0,str(Path(__file__).resolve().parent))  # pvbatch runs this file without gustsim installed
     from foamread import foam_file
+    from pressure import convention, gauge_expression
     foam=str(foam_file(case))
     reader=OpenFOAMReader(FileName=foam)
     reader.UpdatePipelineInformation()
@@ -33,7 +34,8 @@ def main():
     if not times or max(times)<=0:raise RuntimeError("No solved time directories were written")
     time=max(times);reader.UpdatePipeline(time)
     calc=Calculator(Input=reader);calc.AttributeType="Cell Data";calc.ResultArrayName="pressure_pa"
-    calc.Function=f"p * {spec['fluid']['density']}";calc.UpdatePipeline(time)
+    # Gauge Pa from whatever the solver wrote: kinematic p, interFoam's Pa, or absolute Pa.
+    calc.Function=gauge_expression(convention(spec));calc.UpdatePipeline(time)
     source=calc
     if request.get('field')=='vorticity':
         grad=Gradient(Input=calc);grad.ScalarArray=['CELLS','U'];grad.ComputeVorticity=1;grad.VorticityArrayName='vorticity';source=grad

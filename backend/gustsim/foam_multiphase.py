@@ -5,7 +5,7 @@ water below it. Experimental until hydrostatic_box and dtc_resistance pass.
 
 Unlike the single-phase solvers, interFoam's pressure is dynamic (Pa): p_rgh is solved and
 p = p_rgh + rho*g*h is in pascals. Exports therefore must not multiply it by a density again
-(the results package plan carries `pressure_is_kinematic: false`). Dictionaries follow the
+(`pressure.convention` is `pa_gauge` for these runs). Dictionaries follow the
 pinned v2606 interFoam layout (DTCHull / damBreak): PIMPLE with p_rgh and *Final solvers,
 MULES alpha controls and the mixture-momentum divergence terms.
 """

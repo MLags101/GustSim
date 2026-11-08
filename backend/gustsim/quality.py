@@ -118,9 +118,14 @@ def analyze(case:Path,spec:SimulationSpec):
         if r['iteration']!=last_iteration:last={};last_iteration=r['iteration']
         last.setdefault(r['field'],r['initial'])
     free_surface=getattr(spec,"free_surface",None) is not None
+    compressible=getattr(spec,"compressible",None)
+    # Density-based rhoCentralFoam marches explicitly in time: there is no pressure equation and
+    # no residual target, so convergence is judged on the loads alone.
+    time_marching=compressible is not None and compressible.regime=="supersonic"
     # interFoam solves p_rgh (and, without a momentum predictor, no U equation).
-    required=({"p_rgh"} if free_surface else {"p","Ux","Uy","Uz"}) | ({"k","omega"} if spec.flow.turbulence!="laminar" else set())
-    residual_pass=required<=last.keys() and all(last[f]<=spec.solver.residual_target for f in required)
+    base={"p_rgh"} if free_surface else {"p","Ux","Uy","Uz","h"} if compressible is not None else {"p","Ux","Uy","Uz"}
+    required=base | ({"k","omega"} if spec.flow.turbulence!="laminar" else set())
+    residual_pass=None if time_marching else required<=last.keys() and all(last[f]<=spec.solver.residual_target for f in required)
     steady=stability(history,"force")
     v2=spec.schema_version>=2
     transient_stats=None
@@ -139,13 +144,14 @@ def analyze(case:Path,spec:SimulationSpec):
     # openings count as the inlets/outlets they compile to.
     boundaries=compiled_boundaries(spec)
     imbalance=None; fluxes={}; pressures={}
-    # Single-phase p is kinematic (m²/s²); interFoam's p is already in Pa.
-    pressure_scale=1.0 if free_surface else spec.fluid.density
+    # Raw p is kinematic, Pa gauge (interFoam) or absolute Pa; reported pressures are gauge Pa.
+    from .pressure import convention, gauge_pa
+    pressure=convention(spec)
     for boundary in boundaries:
         value=table_value(latest_table(case,f"postProcessing/flux_{boundary.patch}/*/surfaceFieldValue.dat"),window,v2)
         if value is not None:fluxes[boundary.patch]=value
         value=table_value(latest_table(case,f"postProcessing/pressure_{boundary.patch}/*/surfaceFieldValue.dat"),window,v2)
-        if value is not None:pressures[boundary.patch]=value*pressure_scale
+        if value is not None:pressures[boundary.patch]=gauge_pa(value,pressure)
     if fluxes:
         throughput=sum(abs(v) for v in fluxes.values())/2
         if throughput>1e-12:imbalance=abs(sum(fluxes.values()))/throughput
@@ -186,7 +192,9 @@ def analyze(case:Path,spec:SimulationSpec):
         # above the strict residual target once the loads have settled; that is information,
         # not a defect, as long as they dropped well below 1e-3.
         worst=max((last[f] for f in required if f in last),default=None)
-        if residual_pass:
+        if time_marching:
+            findings.append({"code":"residuals","status":"info","detail":"rhoCentralFoam marches explicitly in time and has no residual target; convergence is judged on the loads"})
+        elif residual_pass:
             check("residuals",True,f"All solved fields meet residual target ({spec.solver.residual_target})")
         elif state=="converged" and worst is not None and worst<=1e-3:
             findings.append({"code":"residuals","status":"info","detail":f"Residuals plateaued at {worst:.2g} (target {spec.solver.residual_target}); the monitored loads converged, which is this run's stopping criterion"})
@@ -196,15 +204,17 @@ def analyze(case:Path,spec:SimulationSpec):
     if spec.rotation.enabled and not v2:check("torque_stability",torque_steady<0.01 if torque_steady is not None else None,"Torque variation below 1% over the last 20 iterations")
     converged="solution converged" in text.lower()
     stopped_by=((convergence or {}).get("stop") or {}).get("by")
-    termination="residual_control" if converged else stopped_by or "iteration_limit"
+    termination="residual_control" if converged else stopped_by or ("end_time" if time_marching else "iteration_limit")
     if transient_stats is not None:
         termination="transient_complete" if transient_stats.get("state") in ("converged","review") else "transient_incomplete"
     elif v2:
         messages={"residual_control":"SIMPLE residual-control convergence reported",
                   "force_convergence":"Stopped when the monitored loads converged and their average settled; residual convergence is reported separately",
                   "runaway_stopped":"Stopped because the monitored loads ran away; inspect the setup and mesh",
+                  "implausible_flow":"Stopped by the plausibility guard: the peak velocity or the load became physically impossible",
+                  "end_time":"Marched to the planned simulated time; whether the loads settled is the load-convergence check",
                   "iteration_limit":"Stopped at the iteration budget before the convergence criteria were met"}
-        check("solver_termination",termination in ("residual_control","force_convergence"),messages[termination])
+        check("solver_termination",termination in ("residual_control","force_convergence","end_time"),messages[termination])
     else:
         term_msg="SIMPLE residual-control convergence reported" if converged else f"Stopped at iteration limit ({spec.solver.iterations} iter) before residual convergence; increase iterations in solver controls"
         check("solver_termination",converged,term_msg)

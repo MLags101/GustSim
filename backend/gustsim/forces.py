@@ -11,6 +11,15 @@ from .convergence import averaged
 from .quality import latest_table
 
 
+def free_stream(spec):
+    """Compressible runs: the free-stream state the coefficients refer to."""
+    c = spec.compressible
+    if c is None:
+        return {}
+    return {'mach': spec.mach(), 'regime': c.regime, 'pressure_pa': c.pressure_pa, 'temperature_k': c.temperature_k,
+            'speed_of_sound_m_s': spec.fluid.speed_of_sound, 'altitude_m': c.altitude_m}
+
+
 def unit(v):
     v = np.asarray(v, float)
     n = np.linalg.norm(v)
@@ -204,7 +213,8 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                        'note': 'Parts are compared with the wall drag of the measured surfaces (porous resistance excluded). '
                                'Parts not assigned to a group are absent; the sum then differs from the total.'}
     curve = None
-    if speed > 0 and coefficients['cda_m2'] is not None:
+    # A constant drag area ignores compressibility (wave drag), so compressible runs get none.
+    if speed > 0 and coefficients['cda_m2'] is not None and spec.compressible is None:
         limit = 0.3*spec.fluid.speed_of_sound if spec.fluid.name == 'air' else float('inf')
         speeds = [v for v in np.linspace(0.25, 2.0, 15)*speed if v < limit]
         curve = {'assumption': 'Constant drag area (Reynolds-number effects neglected); extrapolated, not simulated at these speeds',
@@ -218,7 +228,7 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                        'object': {'axes': {k: v.tolist() for k, v in obj.items()}, 'total': object_block, 'basis': axes['object_basis']}},
             'coefficients': coefficients, 'lift_split': lift_split, 'blockage': blockage,
             'reference': {'area_m2': area, 'length_m': length, 'origin': origin.tolist(), 'dynamic_pressure_pa': q, 'speed_m_s': speed,
-                          'density': rho, 'confirmed': confirmed},
+                          'density': rho, 'confirmed': confirmed, **free_stream(spec)},
             'frontal_area_m2': frontal_area, 'parts': parts, 'parts_sum_check': parts_check, 'speed_curve': curve,
             'last_iteration': {'iteration': last['iteration'], 'force_n': project(last['total'], wind)},
             'unavailable': unavailable}

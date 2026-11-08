@@ -170,7 +170,20 @@ class Detector:
     def should_stop(self):
         return self.state in ('converged', 'runaway')
 
+    def retime(self, times):
+        """For a time-marching solver fed with step numbers 1..n: express the history, detection
+        and stop points in simulated seconds, so the averaging window selects the same rows of
+        the solver's time-indexed tables."""
+        def at(step):
+            return None if step is None else float(times[min(max(int(step), 1), len(times)) - 1])
+        self.iterations = [at(step) for step in self.iterations]
+        self.detected_at, self.stop_at = at(self.detected_at), at(self.stop_at)
+        self.time_axis = True
+        return self
+
     def summary(self, stop_by=None, final_iteration=None):
+        if getattr(self, 'time_axis', False):
+            return self._time_summary(stop_by, final_iteration)
         window = self.window()
         averaging = None
         if window:
@@ -195,6 +208,28 @@ class Detector:
         else:
             message = 'Monitored loads did not settle within the iteration budget; values are a trailing mean.'
         return {'schema': 'gustsim.convergence/1', 'state': self.state, 'detected_at': self.detected_at,
+                'averaging': averaging, 'signals': self.signals,
+                'parameters': self.s.model_dump(mode='json') if hasattr(self.s, 'model_dump') else dict(self.s),
+                'stop': {'requested_at': self.stop_at, 'by': stop_by, 'solver_final_iteration': final_iteration},
+                'message': message}
+
+    def _time_summary(self, stop_by, final_iteration):
+        window = self.window()
+        averaging = None
+        if window:
+            start = self._index(window[0])
+            averaging = {'start': window[0], 'end': window[1], 'samples': len(self.iterations) - start}
+        if self.state == 'converged':
+            message = (f'Loads settled at {window[0]:.4g} s of simulated time; averaged from {window[0]:.4g} s to '
+                       f'{window[1]:.4g} s ({averaging["samples"]} time steps).')
+        elif self.state == 'runaway':
+            message = 'Monitored loads grew or oscillated beyond the stability limit; review the setup and mesh.'
+        elif self.state == 'averaging':
+            message = (f'Loads settled at {self.detected_at:.4g} s, but the simulated time ended before the averaging '
+                       'window settled; march for more flow-throughs.')
+        else:
+            message = 'Monitored loads did not settle within the simulated time; values are a trailing mean.'
+        return {'schema': 'gustsim.convergence/1', 'state': self.state, 'detected_at': self.detected_at, 'axis': 'time_s',
                 'averaging': averaging, 'signals': self.signals,
                 'parameters': self.s.model_dump(mode='json') if hasattr(self.s, 'model_dump') else dict(self.s),
                 'stop': {'requested_at': self.stop_at, 'by': stop_by, 'solver_final_iteration': final_iteration},

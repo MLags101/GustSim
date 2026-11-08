@@ -336,6 +336,48 @@ class TimeControl(Model):
     sliding_mesh: bool = False
 
 
+class Compressible(Model):
+    """Compressible air (experimental): transonic rhoSimpleFoam or supersonic rhoCentralFoam.
+
+    The free stream is one (p, T) pair: the ISA 1976 atmosphere at `altitude_m` when given,
+    otherwise the explicit values. SimulationSpec copies the derived density, viscosity and
+    speed of sound into `fluid`, so coefficients, the Reynolds number and the loads all use one
+    consistent state. `inviscid` solves the Euler equations (slip walls, no viscosity); it is
+    for shock-angle checks, not for drag."""
+    regime: Literal["transonic", "supersonic"] = "transonic"
+    altitude_m: float | None = Field(default=None, ge=-500, le=47000)
+    pressure_pa: float = Field(default=101325, gt=0, le=1e7)
+    temperature_k: float = Field(default=288.15, ge=100, le=1000)
+    gamma: float = Field(default=1.4, gt=1, le=1.67)
+    gas_constant: float = Field(default=287.05287, gt=0)
+    prandtl: float = Field(default=0.71, gt=0, le=10)
+    prandtl_turbulent: float = Field(default=0.85, gt=0, le=10)
+    transport: Literal["sutherland", "const"] = "sutherland"
+    inviscid: bool = False
+    # Supersonic (time-marching rhoCentralFoam): simulated time in domain flow-throughs, and
+    # the acoustic Courant limit of the adaptive time step.
+    flow_throughs: float = Field(default=3, gt=0, le=50)
+    max_courant: float = Field(default=0.4, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def resolve_atmosphere(self):
+        if self.altitude_m is not None:
+            from .atmosphere import isa
+            self.pressure_pa, self.temperature_k = isa(self.altitude_m)
+        return self
+
+    def state(self, viscosity=None):
+        from .atmosphere import state
+        return state(self.pressure_pa, self.temperature_k, self.gamma, self.gas_constant, self.transport, viscosity)
+
+    def fluid(self, viscosity=None, vapor_pressure_pa=2339):
+        """The free stream as a Fluid. Constant transport keeps the given viscosity."""
+        free = self.state(viscosity)
+        return Fluid(name="air", density=free["density"], dynamic_viscosity=free["dynamic_viscosity"],
+                     temperature_k=free["temperature_k"], reference_pressure_pa=free["pressure_pa"],
+                     vapor_pressure_pa=vapor_pressure_pa, speed_of_sound=free["speed_of_sound"])
+
+
 class FreeSurface(Model):
     waterline_z: float
     water: Fluid = Field(default_factory=lambda: Fluid(name="water", density=998.2, dynamic_viscosity=1.002e-3, speed_of_sound=1482))
@@ -403,6 +445,11 @@ class SimulationSpec(Model):
     free_surface: FreeSurface | None = None
     design: DesignAdvice = Field(default_factory=DesignAdvice)
     outputs: Outputs = Field(default_factory=Outputs)
+    compressible: Compressible | None = None
+
+    def mach(self):
+        """Free-stream Mach number (inflow speed over the speed of sound)."""
+        return self.flow.speed/self.fluid.speed_of_sound
 
     def rotating_zones(self):
         """All MRF zones: the legacy region as 'rotor', then the additional zones."""
@@ -424,6 +471,14 @@ class SimulationSpec(Model):
             raise ValueError("Only refinement objects belong in regions; add solids to geometry and configure domain/rotation separately")
         if self.free_surface is not None and self.mode != "external":
             raise ValueError("Free-surface simulations use the external domain")
+        if self.compressible is not None:
+            if self.fluid.name != "air":
+                raise ValueError("Compressible simulations are for air")
+            if self.compressible.inviscid and self.flow.turbulence != "laminar":
+                raise ValueError("An inviscid (Euler) simulation has no turbulence model; choose laminar")
+            # The fluid is the free stream: one consistent (p, T, rho, mu, a) for every consumer.
+            # Constant transport keeps the given viscosity (comparison with simpleFoam at low Mach).
+            self.fluid = self.compressible.fluid(self.fluid.dynamic_viscosity, self.fluid.vapor_pressure_pa)
         return self
 
 class Prepare(Model):
@@ -482,6 +537,13 @@ class PresetRequest(Model):
     tier: Literal['basic', 'regular', 'advanced', 'custom'] = 'custom'
     ground: Literal['none', 'static', 'moving', 'slip'] = 'none'
     ride_height_m: float = Field(default=0, ge=0, le=10)
+    # Compressible air (experimental, external objects): give the Mach number or the speed, and
+    # the ISA altitude or the free-stream pressure and temperature.
+    regime: Literal['incompressible', 'transonic', 'supersonic'] = 'incompressible'
+    mach: float | None = Field(default=None, gt=0, le=6)
+    altitude_m: float | None = Field(default=None, ge=-500, le=47000)
+    pressure_pa: float | None = Field(default=None, gt=0, le=1e7)
+    temperature_k: float | None = Field(default=None, ge=100, le=1000)
 
 class RotorSuggestion(Model):
     patches: list[str] = Field(min_length=1)

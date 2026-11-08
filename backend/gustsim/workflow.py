@@ -22,7 +22,7 @@ def dumped(spec):
 _DEFAULTS = None
 # Fields added in spec v2. They enter the identity only when they differ from the default,
 # so every configuration identity (and every recorded mesh review) from before v2 is unchanged.
-V2_PATHS = (('environment',), ('elements',), ('time',), ('free_surface',), ('design',), ('references','object_forward'),
+V2_PATHS = (('environment',), ('elements',), ('time',), ('free_surface',), ('design',), ('compressible',), ('references','object_forward'),
             ('references','object_up'), ('references','front_axle'), ('references','rear_axle'), ('references','force_groups'),
             ('mesh','quality_profile'), ('mesh','n_cells_between_levels'), ('mesh','nested_wake_boxes'),
             ('mesh','wake_length_factor'), ('mesh','wake_level_offset'), ('mesh','adaptive_cycles'), ('mesh','adaptive_source'))
@@ -85,6 +85,10 @@ def mesh_identity(spec):
             'porous': [p.model_dump(mode='json', include={'name','center','axis','up','width_m','height_m','thickness_m'}) for p in s.elements.porous],
             'ground': s.environment.model_dump(mode='json', include={'ride_height_m','yaw_deg'}),
             'free_surface': s.free_surface.waterline_z if s.free_surface else None}
+    if s.compressible is not None:
+        # Supersonic shock refinement follows the Mach cone, so the Mach number shapes the mesh.
+        data['compressible'] = {'regime': s.compressible.regime,
+                                'mach': round(s.mach(), 4) if s.compressible.regime == 'supersonic' else None}
     if s.mode != 'internal':
         data['wake'] = {'direction': [round(v/norm, 9) for v in velocity] if norm > 0 else [0, 0, 0],
                         'length': s.references.length}

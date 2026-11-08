@@ -249,7 +249,9 @@ def test_monitor_endpoint_and_progress_labels(tmp_path):
 
 def test_v2_case_contains_stop_and_output_function_objects(tmp_path):
     g, spec = aero('regular')
-    assert 'gustsimStop' not in (foam.compile_case(spec, tmp_path / 'plain') / 'system/controlDict').read_text()
+    # Every v2 case can be stopped: the plausibility guard (guards.py) needs it without early stopping.
+    plain = (foam.compile_case(spec, tmp_path / 'plain') / 'system/controlDict').read_text()
+    assert 'gustsimStop' in plain and 'peakVelocity' in plain
     spec.convergence.enabled = True  # experimental opt-in
     case = foam.compile_case(spec, tmp_path / 'case')
     control = (case / 'system/controlDict').read_text()

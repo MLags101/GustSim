@@ -26,13 +26,24 @@ def stop_function(folder):
             'action writeNow; }')
 
 
+def peak_velocity_function():
+    """Domain peak |U| every iteration, read by the plausibility guard (guards.py)."""
+    return ('\npeakVelocity { type fieldMinMax; libs (fieldFunctionObjects); mode magnitude; location no; fields (U); '
+            'writeControl timeStep; writeInterval 1; log false; errors warn; }')
+
+
 def output_functions(spec, wall_patches):
     """Surface and volume fields for the results package (written at write times only)."""
     rho = spec.fluid.density
     # interFoam's p is in Pa: the pressure function object then reads the mixture density field
     # `rho`, and coefficients refer to the water density.
     free_surface = getattr(spec, 'free_surface', None)
+    compressible = getattr(spec, 'compressible', None)
     density = f'rho rho; rhoInf {free_surface.water.density};' if free_surface is not None else f'rho rhoInf; rhoInf {rho};'
+    p_inf = 0
+    if compressible is not None:
+        # Absolute p in Pa with the density field; Cp is against the free-stream state.
+        density, p_inf = f'rho rho; rhoInf {rho!r};', compressible.pressure_pa
     out = ''
     if wall_patches:
         out += (f'\nwallShearStress {{ type wallShearStress; libs (fieldFunctionObjects); patches ({" ".join(wall_patches)}); '
@@ -40,9 +51,12 @@ def output_functions(spec, wall_patches):
     reference = coefficient_reference(spec)
     if reference is not None:
         out += (f'\npressureCoefficient {{ type pressure; libs (fieldFunctionObjects); mode staticCoeff; result Cp; '
-                f'{density} pRef 0; pInf 0; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
-        out += (f'\ntotalPressureCoefficient {{ type pressure; libs (fieldFunctionObjects); mode totalCoeff; result Cpt; '
-                f'{density} pRef 0; pInf 0; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
+                f'{density} pRef 0; pInf {p_inf!r}; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
+        # The incompressible total pressure p + rho|U|²/2 is wrong across shocks; the results
+        # package derives the isentropic total-pressure ratio for compressible runs instead.
+        if compressible is None:
+            out += (f'\ntotalPressureCoefficient {{ type pressure; libs (fieldFunctionObjects); mode totalCoeff; result Cpt; '
+                    f'{density} pRef 0; pInf 0; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
     out += '\nQcriterion { type Q; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }'
     out += '\nvorticityField { type vorticity; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }'
     if spec.flow.turbulence != 'laminar' and spec.outputs.noise:
@@ -65,6 +79,9 @@ def part_force_functions(spec, meta, patches, force_function):
 
 
 def solver_fields(spec):
+    if getattr(spec, 'compressible', None) is not None:
+        from .foam_compressible import solver_fields as compressible_fields
+        return compressible_fields(spec)
     fields = ['U', 'p']
     if spec.flow.turbulence != 'laminar':
         fields += ['k', 'omega']

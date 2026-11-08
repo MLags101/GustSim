@@ -30,14 +30,23 @@ def geometry_provenance(run):
     return record
 
 
+def field_units(spec):
+    """FIELD_UNITS with the raw `p` unit of this configuration's solver."""
+    from .pressure import convention
+    pressure=convention(spec)
+    return {**FIELD_UNITS,'p':{'kinematic':'m^2/s^2','pa_gauge':'Pa','pa_absolute':'Pa'}[pressure['convention']]},pressure
+
 def manifest(run):
+    units,pressure=field_units(run['spec'])
+    absolute=('p' if pressure['convention']=='pa_absolute' else 'pressure_pa + fluid.reference_pressure_pa')
     return {'run_id':run['id'],'created':run['created'],'status':run['status'],'configuration':run['spec'],
             'openfoam_version':config.FOAM_VERSION,'quality':run['result'],'geometry':geometry_provenance(run),
-            'conventions':{'units':'SI','raw_pressure':'kinematic','derived_pressure':'gauge Pa','absolute_pressure':'pressure_pa + fluid.reference_pressure_pa',
+            'conventions':{'units':'SI','raw_pressure':pressure['raw_units'],'derived_pressure':'gauge Pa','absolute_pressure':absolute,
               'frame':'global right-handed Cartesian','iteration':'SIMPLE iteration, not seconds','rotor_torque':'required shaft torque, positive in commanded rotation direction',
-              'point_fields':'interpolated when derived from cell fields','hdf5_connectivity':'zero-based indices; offsets have length n_cells+1','field_units':FIELD_UNITS}}
+              'point_fields':'interpolated when derived from cell fields','hdf5_connectivity':'zero-based indices; offsets have length n_cells+1','field_units':units}}
 
 def write_hdf5(source,target,run):
+    units,_=field_units(run['spec'])
     with np.load(source,allow_pickle=False) as fields, h5py.File(target,'w') as h:
         h.attrs['manifest_json']=json.dumps(manifest(run))
         h.attrs['schema_version']=1
@@ -46,7 +55,7 @@ def write_hdf5(source,target,run):
                 association,field=name.split('__',1)
                 ds=h.create_dataset(f'fields/{association}/{field}',data=fields[name],compression='gzip')
                 ds.attrs['association']=association
-                ds.attrs['units']=FIELD_UNITS.get(field,'see OpenFOAM field dimensions')
+                ds.attrs['units']=units.get(field,'see OpenFOAM field dimensions')
             else:
                 ds=h.create_dataset('mesh/'+name,data=fields[name],compression='gzip')
                 if name=='points':ds.attrs['units']='m'

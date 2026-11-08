@@ -307,3 +307,38 @@ Adjoint design advice and shape morphing are compiled and wired into the steady 
 `tests/test_adjoint.py` covers the dictionaries, the restrictions (no rotating region, radiators, openings, wheels, transient or free surface), parking the sensitivity onto the primal time, the one-millimetre insight, and idempotent morph enqueue. It does not run OpenFOAM.
 
 `scripts/smoke_linux.py --adjoint` and `--morph` are the execution checks on the pinned v2606 image. **They have not been run for this change.** The `adjoint_fd` and `morph_verification` gates remain "Not executed". A sensitivity map is a linear adjoint prediction, not a finite-difference check and not an experimental result.
+
+## Slipstream inheritance, phases 1 and 2: guards and compressible air (2026-11-08)
+
+What changed is in `docs/HANDOFF.md`. This section records what was run.
+
+### Automated checks
+
+- Backend pytest: new `tests/test_pressure.py`, `tests/test_guards.py` and `tests/test_compressible.py`. The v1 goldens are byte-identical. The three v2 goldens changed only in their controlDict (the `peakVelocity` and `gustsimStop` function objects). New goldens: `external_transonic` and `external_supersonic`.
+- The analytic references were checked against published values: θ-β-M 24.32° (Mach 5, 15° wedge) and 39.31° (Mach 2, 10°); Taylor–Maccoll 33.91° (Mach 2, 15° cone), and the slender-cone limit at the Mach angle. The derived total-pressure ratio matches the Mach 2 normal shock (0.7209).
+- Web: `tsc -b`, `eslint src`, `vitest run` (24 tests), and regenerated OpenAPI types.
+
+### Runtime checks on the pinned v2606 image (Docker Desktop, 2026-11-08)
+
+`smoke_linux.py --compressible supersonic|transonic --processes 6` on a laminar sphere of radius 0.1 m, about 0.3 M cells, sea-level ISA. These are execution checks, not validation:
+
+| Regime | Result | Package |
+|---|---|---|
+| Supersonic, Mach 2, 1.5 flow-throughs | completed, `termination: end_time`, Cd 0.645 | Shock surfaces at 6/12/25 % compression, sonic surface; Ma, T, ρ, p0/p0∞ and schlieren on the sections |
+| Transonic, Mach 0.8, 400 iterations | completed, `termination: iteration_limit`, Cd 0.623 | Same layers |
+
+The Cd values come from short, coarse, laminar smoke runs that did not reach a settled state. They are not results.
+
+### Defects found by the runtime checks and fixed
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| rhoCentralFoam stopped with a floating-point exception in the thermo update within 30 time steps (on 14 k and 1.2 M cells alike) | A uniform free-stream start empties the region behind the body to near vacuum (825 Pa, 62 K after microseconds), and any second-order reconstruction then drives the internal energy negative. vanLeer, vanAlbada, Minmod and limitedLinear all failed. Energy form, Sutherland vs constant transport, and slip walls made no difference. A first-order stage that switched to vanLeer after 20 % or 50 % of the run failed at the switch. | The supersonic case starts from rest: the free stream enters through the inflow faces, as a wind tunnel starts. That ran the full end time with every cell physical. Slipstream's templates have the same uniform start. |
+| rhoSimpleFoam stopped with the same exception at iteration 19–50 at Mach 0.8 | The first SIMPLE iterations from the uniform start drove T negative | A `limitTemperature` fvOption between 0.3 and 3 times T∞, far outside the physical range of a transonic flow. First-order momentum, `transonic no`, or stronger energy relaxation also worked, but each changes the solution. |
+| A failed solve said only "inspect logs/solve.log" | — | `failures.py` adds advice for known signatures; the floating-point exception advice fired here |
+
+### Still not done
+
+- **Gates:** none of the compressible gates (`oblique_shock_wedge`, `conical_shock_cone`, `low_mach_consistency`, `prandtl_glauert_trend`, `rae2822`) has been executed. The evaluators are unit-tested and the gate cases still need to be built and run.
+- **Turbulent runs:** no compressible run has used k–ω SST, and the plausibility guard (`peakVelocity`) has not been seen to trip on a real run.
+- **Phase 1 regression:** of the incompressible smoke matrix, only `smoke_linux.py --v2 --turbulent --processes 2` was rerun after the v2 controlDict change. It completed with the results package. `fieldMinMax` with `mode magnitude; location no;` writes `# Time min(U) max(U)` on v2606, which the guard reads. The other incompressible smoke flags were not rerun.

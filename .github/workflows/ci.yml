@@ -1,0 +1,25 @@
+# Checks that need no OpenFOAM: backend tests (including byte-identical v1 goldens and the
+# OpenAPI snapshot) and the web checks (API type drift, lint, type-check, unit tests).
+# Solver smoke tests and benchmark gates run on a machine with the worker image; see
+# docs/VALIDATION.md.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libxt6t64 libxrender1 libglib2.0-0
+      - run: pip install -c constraints.txt '.[cad,test,report]'
+      - run: python -m pytest -q
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --target web-check .
