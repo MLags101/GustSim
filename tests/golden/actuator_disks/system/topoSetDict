@@ -1,0 +1,15 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class dictionary;
+ object topoSetDict;
+}
+actions
+(
+{name disk_motor1Cells;type cellSet;action new;source cylinderToCell;p1 (-0.12 0 0.188);p2 (-0.12 0 0.212);radius 0.08;}
+{name disk_motor1;type cellZoneSet;action new;source setToCellZone;set disk_motor1Cells;}
+{name disk_motor2Cells;type cellSet;action new;source cylinderToCell;p1 (0.12 0 0.188);p2 (0.12 0 0.212);radius 0.08;}
+{name disk_motor2;type cellZoneSet;action new;source setToCellZone;set disk_motor2Cells;}
+);

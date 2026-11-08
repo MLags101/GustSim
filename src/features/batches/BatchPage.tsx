@@ -1,7 +1,7 @@
 import { Link } from 'wouter';
 import { ArrowLeft, Layers } from 'lucide-react';
 import { isActive, useBatch } from '../../api/queries';
-import type { MeshStudyState, StudyPath } from '../../api/types';
+import type { MeshStudyState, StudyPath, TrimState } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { UNITS, formatQuantity, significant, toDisplay } from '../../lib/units';
 import { SeriesChart } from '../../charts/SeriesChart';
@@ -48,6 +48,29 @@ function MeshStudyCard({ study }: { study: MeshStudyState }) {
   </Card>;
 }
 
+const TRIM_STATE: Record<TrimState['state'], string> = {
+  running: 'Running: the next attitude is queued when this iteration finishes.', continue: 'Queuing the next attitude.',
+  trimmed: 'Trimmed: the pitch and thrust stopped changing.', not_trimmed: 'The iterations ran out before the pitch and thrust settled.',
+  stopped: 'Stopped: an iteration did not complete with loads.',
+};
+
+function TrimCard({ trim }: { trim: TrimState }) {
+  const r = trim.result;
+  return <Card title="Forward-flight trim">
+    <p className={trim.state === 'trimmed' ? 'text-sm font-semibold text-success' : trim.state === 'running' || trim.state === 'continue' ? 'text-sm text-ink-2' : 'text-sm font-semibold text-warning'}>{TRIM_STATE[trim.state]}</p>
+    <div className="overflow-x-auto"><table className="w-full text-sm">
+      <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted"><th className="py-1.5 pr-4">Iteration</th><th className="pr-4">Pitch</th><th className="pr-4">Front / rear thrust per disk</th><th className="pr-4">Drag</th><th className="pr-4">Lift</th><th>Status</th></tr></thead>
+      <tbody>{trim.iterations.map((it) => <tr key={it.id} className="border-b border-line last:border-b-0">
+        <td className="py-1.5 pr-4">{it.iteration}</td><td className="pr-4 tabular-nums">{significant(it.pitch_deg, 3)}°</td>
+        <td className="pr-4 tabular-nums">{significant(it.front_n, 3)} / {significant(it.rear_n, 3)} N</td>
+        <td className="pr-4 tabular-nums">{it.next ? `${significant(it.next.drag_n, 3)} N` : '—'}</td><td className="pr-4 tabular-nums">{it.next ? `${significant(it.next.lift_n, 3)} N` : '—'}</td>
+        <td><StatusBadge status={it.status as any} /></td></tr>)}</tbody>
+    </table></div>
+    {r && <p className="text-sm">Latest estimate: pitch {significant(r.pitch_deg, 3)}°, total thrust {significant(r.thrust_n, 3)} N, {significant(r.front_n, 3)} N per front disk and {significant(r.rear_n, 3)} N per rear disk{r.pitch_balanced ? '' : ' (the disks cannot cancel the pitching moment with positive thrust)'}.</p>}
+    <p className="hint">{trim.note}</p>
+  </Card>;
+}
+
 export default function BatchPage({ id }: { id: string }) {
   const batch = useBatch(id);
   const units = usePreferences((s) => s.units);
@@ -64,12 +87,13 @@ export default function BatchPage({ id }: { id: string }) {
       <Link href="/" className="btn-ghost btn-icon mt-0.5" aria-label="Back to simulations"><ArrowLeft size={18} /></Link>
       <div className="min-w-0 flex-1 space-y-1">
         <h1 className="flex items-center gap-2 text-xl font-semibold"><Layers size={20} className="text-muted" />{data.name}</h1>
-        <p className="text-sm text-muted">{data.definition.kind === 'mesh_study' ? 'Mesh-independence study' : `${data.definition.kind === 'sweep' ? 'Sweep' : 'Grid'} of ${parameters.map((p) => axisLabel(p.path, units)).join(' × ')}`} ·
+        <p className="text-sm text-muted">{data.definition.kind === 'mesh_study' ? 'Mesh-independence study' : data.definition.kind === 'trim' ? 'Forward-flight trim' : `${data.definition.kind === 'sweep' ? 'Sweep' : 'Grid'} of ${parameters.map((p) => axisLabel(p.path, units)).join(' × ')}`} ·
           {' '}{data.members.length} simulations · {done} completed{active ? ` · ${active} in progress` : ''}</p>
         {data.shared_meshes.length > 0 && <p className="hint">{data.members.filter((m) => m.batch?.mesh_from).length} members reuse a mesh built by another member, so the mesh is built and checked once.</p>}
       </div>
     </header>
     {data.mesh_study && <MeshStudyCard study={data.mesh_study} />}
+    {data.trim && <TrimCard trim={data.trim} />}
     {cd && numericX && cd.points.length > 1 && <Card title={cd.y === 'cd' ? 'Drag coefficient' : 'Drag'}>
       <SeriesChart xLabel={axisLabel(cd.x, units)} yLabel={cd.y === 'cd' ? 'Cd' : UNITS.force[units.force]?.label || 'N'} height={220}
         series={[{ name: cd.y === 'cd' ? 'Cd' : 'drag', values: cd.points.map((p) => [Number(displayValue(cd.x, p.x, units)),

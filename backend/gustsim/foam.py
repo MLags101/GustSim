@@ -216,9 +216,11 @@ def compile_case(spec:SimulationSpec,folder:Path):
         from . import foam_ami
         zone_surfaces = foam_ami.zone_surfaces(spec)
     porous_geo,porous_refine,porous_actions,porous_options,porous_functions=foam_elements.porous(spec,spec.mesh.surface_level)
-    for entry in zone_geo+porous_geo:geo+="\n"+entry
-    refinements+=zone_refine+porous_refine
-    actions+=porous_actions
+    disk_geo,disk_refine,disk_actions,disk_options,disk_functions=foam_elements.actuator_disks(spec,spec.mesh.surface_level)
+    for entry in zone_geo+porous_geo+disk_geo:geo+="\n"+entry
+    refinements+=zone_refine+porous_refine+disk_refine
+    actions+=porous_actions+disk_actions
+    porous_options=porous_options+disk_options;porous_functions=porous_functions+disk_functions
     if actions:write(folder,"system/topoSetDict","actions\n(\n"+"\n".join(actions)+"\n);")
     if mrf:write(folder,"constant/MRFProperties","\n".join(mrf))
     if porous_options:write(folder,"constant/fvOptions","\n".join(porous_options))

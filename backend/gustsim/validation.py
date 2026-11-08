@@ -254,6 +254,7 @@ def validate(spec: SimulationSpec):
     validate_elements(spec,meta,mesh,groups,low,high,errors,warnings)
     validate_design(spec, errors)
     validate_free_surface(spec, low, high, errors)
+    validate_actuator_disks(spec, low, high, errors, warnings)
     validate_sliding_mesh(spec, errors)
     tip=max([2*math.pi*abs(z.rpm)/60*z.blade_radius for z in spec.rotating_zones()]+[0])
     max_speed=spec.flow.speed+tip
@@ -333,6 +334,24 @@ def validate_design(spec, errors):
         errors.append("Design advice needs at least one model wall to measure the objective on")
 
 
+def validate_actuator_disks(spec, low, high, errors, warnings):
+    """Actuator disks: inside the domain, not inside a rotating region, never with free surfaces."""
+    disks = spec.elements.actuator_disks
+    if not disks:
+        return
+    if spec.mode == "internal":
+        errors.append("Actuator disks model propellers in an external flow")
+    if spec.free_surface is not None or spec.time.mode == "transient":
+        errors.append("Actuator disks run in steady single-phase flow")
+    for disk in disks:
+        center = np.asarray(disk.center, float)
+        reach = disk.diameter_m/2 + disk.thickness()
+        if np.any(center - reach <= np.asarray(low)) or np.any(center + reach >= np.asarray(high)):
+            errors.append(f"Actuator disk {disk.name} must lie inside the wind tunnel")
+    warnings.append("Actuator disks add their thrust as a uniform momentum source: no blades, no swirl and no "
+                    "thrust-speed coupling; the loads on the body include the disks' downwash")
+
+
 TRANSONIC_MAX_MACH = 1.2
 SUPERSONIC_MIN_MACH = 1.05
 
@@ -368,6 +387,7 @@ def validate_compressible(spec, max_speed, errors, warnings):
     unsupported = [label for used, label in (
         (spec.environment.ground != "none" or spec.elements.wheels, "a ground plane or wheels"),
         (bool(spec.elements.porous), "porous radiators"), (bool(spec.elements.openings), "openings"),
+        (bool(spec.elements.actuator_disks), "actuator disks"),
         (spec.free_surface is not None, "a free surface"), (spec.time.mode == "transient" or spec.time.sliding_mesh, "a transient or sliding-mesh solve"),
         (spec.design.enabled or bool(spec.elements.design_boxes), "design advice"),
         (bool(spec.mesh.adaptive_cycles or spec.mesh.adaptive_source), "adaptive refinement")) if used]
@@ -523,7 +543,7 @@ def validate_elements(spec, meta, mesh, groups, low, high, errors, warnings):
 # that uses one is rejected rather than silently simulated without it.
 COMPILED_FEATURES = {"early_stop", "nested_wake", "quality_profile", "cells_between_levels", "numerics",
                      "multi_zone", "wheels", "ground", "porous", "openings", "flow_outlet", "transient",
-                     "design_advice", "design_boxes", "adaptive_mesh", "free_surface", "ami", "compressible"}
+                     "design_advice", "design_boxes", "adaptive_mesh", "free_surface", "ami", "compressible", "actuator_disk"}
 
 
 def unsupported_features(spec):
@@ -547,6 +567,7 @@ def unsupported_features(spec):
     if spec.time.sliding_mesh: used.append(("ami", "Sliding mesh (AMI)"))
     if spec.free_surface is not None: used.append(("free_surface", "Free-surface simulation"))
     if spec.compressible is not None: used.append(("compressible", "Compressible flow"))
+    if e.actuator_disks: used.append(("actuator_disk", "Actuator disks"))
     if any(b.kind == "flow_outlet" for b in spec.boundaries): used.append(("flow_outlet", "Flow-rate outlets"))
     if spec.schema_version < 2:
         return [label + " (requires a version 2 configuration)" for _, label in used]

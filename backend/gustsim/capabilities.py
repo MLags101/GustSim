@@ -35,6 +35,8 @@ CAPABILITIES = {
                                'gates': ['low_mach_consistency', 'prandtl_glauert_trend', 'rae2822'], 'probe': ['rhoSimpleFoam']},
     'compressible_supersonic': {'label': 'Supersonic compressible flow (rhoCentralFoam)', 'maturity': 'experimental',
                                 'gates': ['oblique_shock_wedge', 'conical_shock_cone'], 'probe': ['rhoCentralFoam']},
+    'actuator_disk': {'label': 'Actuator-disk propellers (momentum source)', 'maturity': 'experimental',
+                      'gates': ['actuator_disk_momentum'], 'probe': ['simpleFoam', 'topoSet']},
     'compressible_mrf': {'label': 'Compressible MRF rotor (rhoSimpleFoam)', 'maturity': 'experimental',
                          'gates': ['compressible_rotor_consistency'], 'probe': ['rhoSimpleFoam', 'topoSet']},
     'noise_proxy': {'label': 'Noise clouds (Proudman estimate)', 'kind': 'output', 'maturity': 'qualitative', 'gates': [], 'probe': ['simpleFoam']},
@@ -86,6 +88,8 @@ def capabilities_used(spec):
             used.append('porous')
         if elements.openings:
             used.append('openings')
+        if getattr(elements, 'actuator_disks', None):
+            used.append('actuator_disk')
     design = getattr(spec, 'design', None)
     if design is not None and design.enabled:
         used.append('design_advice')

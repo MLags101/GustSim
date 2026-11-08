@@ -29,9 +29,10 @@ export interface WheelElement { name: string; patches: string[]; center: Vec3; a
 export interface PorousElement { name: string; center: Vec3; axis: Vec3; up: Vec3; width_m: number; height_m: number; thickness_m: number; curve: [[number, number], [number, number]]; transverse_factor?: number }
 export interface OpeningElement { patch: string; kind: 'inflow_velocity' | 'inflow_flow_rate' | 'total_pressure' | 'outflow_flow_rate' | 'outflow_pressure'; value: number }
 export interface ZoneElement { name: string; kind?: 'propeller' | 'fan' | 'rim'; origin: Vec3; axis: Vec3; rpm: number; radius: number; length: number; blade_radius: number; patches: string[] }
+export interface DiskElement { name: string; center: Vec3; axis: Vec3; diameter_m: number; thrust_n: number }
 export interface DesignBoxDraft { name: string; center: Vec3; dimensions: Vec3; max_displacement_m: number }
 export interface DesignDraft { enabled: boolean; objective: 'drag' | 'lift'; iterations: number; cycles: number }
-export interface ElementsDraft { wheels?: WheelElement[]; porous?: PorousElement[]; openings?: OpeningElement[]; rotating_zones?: ZoneElement[]; design_boxes?: DesignBoxDraft[] }
+export interface ElementsDraft { wheels?: WheelElement[]; porous?: PorousElement[]; openings?: OpeningElement[]; rotating_zones?: ZoneElement[]; design_boxes?: DesignBoxDraft[]; actuator_disks?: DiskElement[] }
 export interface Overrides {
   fluid_point?: Vec3; reference_area?: number; reference_length?: number;
   iterations?: number; processes?: number; timeout_minutes?: number; auto_retry?: number;
@@ -121,7 +122,8 @@ function applyOverrides(base: Spec, overrides: Overrides, attestation: Attestati
   if (tier === 'custom' && overrides.mesh) Object.assign(spec.mesh, overrides.mesh, { tier: 'custom' });
   const e = overrides.elements || {};
   spec.elements = { ...spec.elements, wheels: e.wheels || [], porous: e.porous || [], openings: e.openings || [],
-    rotating_zones: spec.use_case?.kind === 'propeller' ? e.rotating_zones || [] : [], design_boxes: e.design_boxes || [] };
+    rotating_zones: spec.use_case?.kind === 'propeller' ? e.rotating_zones || [] : [], design_boxes: e.design_boxes || [],
+    actuator_disks: spec.use_case?.kind === 'aerodynamics' ? e.actuator_disks || [] : [] };
   if (overrides.design?.enabled) spec.design = { ...(spec.design || {}), enabled: true, objective: overrides.design.objective, iterations: overrides.design.iterations, cycles: overrides.design.cycles };
   if (e.openings?.length && spec.use_case) spec.use_case.force_patches = spec.use_case.force_patches.filter((p: string) => !e.openings!.some((o) => o.patch === p));
   if (overrides.front_axle) spec.references.front_axle = overrides.front_axle;
@@ -252,13 +254,23 @@ export function useSetup(projectId: string) {
     return batch;
   }
 
+  /** Forward-flight trim: iterate the attitude and disk thrusts until they hold the weight. */
+  async function launchTrim(name: string, settings: { weight_n: number; cg: Vec3; max_iterations: number }): Promise<{ id: string }> {
+    if (!spec || !report) throw new Error('The setup is still being checked');
+    const body = { name, base: spec, kind: 'trim', trim: settings, tags: [], auto_review: true, acknowledge_review: reviewNeeded && acknowledged };
+    const batch = await post<{ id: string }>(`/batches?project_id=${encodeURIComponent(projectId)}`, body);
+    client.invalidateQueries({ queryKey: ['simulations'] });
+    client.invalidateQueries({ queryKey: ['batches'] });
+    return batch;
+  }
+
   async function caseOnly() {
     if (!spec) throw new Error('The setup is still being checked');
     return post(`/runs?kind=case`, spec);
   }
 
   return { placing, setPlacing, earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewKey, spec, specKey,
-    validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, launchMeshStudy, caseOnly,
+    validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, launchMeshStudy, launchTrim, caseOnly,
     refreshGeometry: () => api<Geometry>(`/geometry/${workspace?.geometry_id}`) };
 }
 export type SetupState = ReturnType<typeof useSetup>;

@@ -382,3 +382,26 @@ The `compressible_rotor_consistency` gate (rhoSimpleFoam MRF within 3 % of simpl
 - A restart never queues a level twice.
 
 **No study has been run on the worker**: three sequential meshes and solves are an hours-long job, and the next real study should be recorded here.
+
+### Phase 6: actuator disks, motor detection and trim (2026-11-08)
+
+**Automated checks.** `tests/test_trim.py` covers:
+- Motor detection on a synthetic quad frame: the four pads at (±0.141, ±0.141) m and a 10 in propeller.
+- Disk compilation: cellZones and the source sign and magnitude.
+- The mesh identity: independent of thrust, dependent on position.
+- Hover momentum theory against the closed form.
+- The trim step's force and pitching-moment balance.
+- The sequential trim study.
+
+There is a new golden, `actuator_disks`.
+
+**Runtime check on the pinned image.** `smoke_linux.py --actuator-disks --processes 4` ran two 2 N disks (0.16 m) above the sphere in a 2 m/s flow, laminar, for 150 iterations. It completed with the results package. The disks pushed air through themselves along −axis:
+
+| Quantity | Value |
+|---|---|
+| Measured through-flow at the disks | 10.2 m/s and 10.4 m/s |
+| Ideal momentum-theory induced velocity | 6.3 m/s |
+
+This is an unconverged, coarse execution check with a thick (0.15 D) uniform disk, not a comparison. The `actuator_disk_momentum` gate has to judge the source against momentum theory on a converged, refined case.
+
+**Not run.** No trim study has run on the worker.

@@ -131,9 +131,94 @@ def advance_mesh_study(study_id):
     return state
 
 
+def queue_trim_iteration(study_id, batch, iteration, pitch_deg, front, rear, project_id=None):
+    from . import trim
+    base = mesh_tiers.apply(batch.base)
+    spec = trim.attitude(base, pitch_deg, front, rear, batch.trim)
+    spec.name = f'{batch.name} · trim {iteration}'
+    report = validation.validate(spec)
+    if not report['valid']:
+        raise ValueError(f'Trim iteration {iteration}: ' + '; '.join(report['errors']))
+    plan = {'auto_review': batch.auto_review, 'study_id': study_id, 'label': f'trim {iteration}', 'iteration': iteration,
+            'values': {'pitch_deg': pitch_deg, 'front_n': front, 'rear_n': rear}, 'trim': True,
+            'acknowledged_configuration_id': report['configuration_id'] if batch.acknowledge_review else None}
+    return pipeline.create(spec, plan=plan, project_id=project_id or spec.project_id, name=spec.name,
+                           tags=[*batch.tags, f'batch:{study_id[:8]}'])
+
+
+def create_trim(batch: Batch, project_id=None):
+    """Create the trim study and its first iteration (drag guessed as 12 % of the weight)."""
+    from . import trim
+    base = mesh_tiers.apply(batch.base)
+    report = validation.validate(base)
+    if not report['valid']:
+        raise ValueError('; '.join(report['errors']))
+    if any(f['status'] == 'review' for f in report['findings']) and not batch.acknowledge_review:
+        raise ValueError('The trim has setup findings to review; acknowledge them for the batch or configure it individually')
+    pitch, total = trim.first_guess(base, batch.trim.weight_n)
+    count = len(base.elements.actuator_disks)
+    study_id = db.create_study(batch.name, batch.model_dump(mode='json'), kind='batch', definition_version=2)
+    queue_trim_iteration(study_id, batch, 1, pitch, total/count, total/count, project_id)
+    return detail(study_id)
+
+
+def trim_state(study_id, definition):
+    """Each iteration's attitude, thrusts and measured loads, and the next estimate."""
+    from . import trim
+    batch = Batch.model_validate(definition)
+    base = mesh_tiers.apply(batch.base)
+    iterations = []
+    for simulation in sorted(study_members(study_id), key=lambda s: s['plan'].get('iteration', 0)):
+        values = simulation['plan'].get('values') or {}
+        entry = {'id': simulation['id'], 'iteration': simulation['plan'].get('iteration'), 'status': simulation['status'],
+                 'pitch_deg': values.get('pitch_deg'), 'front_n': values.get('front_n'), 'rear_n': values.get('rear_n'),
+                 'numerical': simulation['summary'].get('numerical_status'), 'next': None}
+        run_id = simulation['summary'].get('results_run_id')
+        if simulation['status'] == 'completed' and run_id:
+            metrics = db.run(run_id)['result'].get('metrics') or {}
+            if metrics.get('force_n') is not None and metrics.get('moment_nm') is not None:
+                count = len(base.elements.actuator_disks)
+                total = (entry['front_n'] + entry['rear_n'])/2*count
+                entry['next'] = trim.step(base, batch.trim, entry['pitch_deg'], total, metrics['force_n'], metrics['moment_nm'])
+        iterations.append(entry)
+    last = iterations[-1] if iterations else None
+    if last is None or last['status'] in pipeline.ACTIVE + ('meshing', 'solving', 'postprocessing', 'awaiting_review'):
+        state = 'running'
+    elif last['status'] != 'completed' or last['next'] is None:
+        state = 'stopped'
+    elif last['next']['converged']:
+        state = 'trimmed'
+    elif len(iterations) >= batch.trim.max_iterations:
+        state = 'not_trimmed'
+    else:
+        state = 'continue'
+    return {'state': state, 'settings': batch.trim.model_dump(mode='json'), 'iterations': iterations,
+            'result': last['next'] if last and last['next'] else None,
+            'note': 'Trim from steady loads with actuator disks: uniform momentum sources, no blade forces or swirl. '
+                    'Ideal induced power is a momentum-theory estimate.'}
+
+
+def advance_trim(study_id):
+    with db.connection() as c:
+        row = c.execute('SELECT spec FROM studies WHERE id=?', (study_id,)).fetchone()
+    if row is None:
+        return None
+    definition = json.loads(row[0])
+    state = trim_state(study_id, definition)
+    if state['state'] == 'continue':
+        last = state['iterations'][-1]
+        guess = last['next']
+        queue_trim_iteration(study_id, Batch.model_validate(definition), last['iteration'] + 1,
+                             guess['pitch_deg'], guess['front_n'], guess['rear_n'])
+        state = trim_state(study_id, definition)
+    return state
+
+
 def create(batch: Batch, project_id=None):
     if batch.kind == 'mesh_study':
         return create_mesh_study(batch, project_id)
+    if batch.kind == 'trim':
+        return create_trim(batch, project_id)
     members = expand(batch)
     reports = []
     for label, _, spec in members:
@@ -182,6 +267,8 @@ def detail(study_id):
            'shared_meshes': sorted({m['batch']['mesh_from'] for m in members if m['batch'].get('mesh_from')})}
     if definition.get('kind') == 'mesh_study':
         out['mesh_study'] = mesh_study_state(study_id, definition)
+    if definition.get('kind') == 'trim':
+        out['trim'] = trim_state(study_id, definition)
     return out
 
 

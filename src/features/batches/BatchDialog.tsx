@@ -3,7 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { StudyPath } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { UNITS, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
-import { Dialog, Notice, NumberField, Segmented, cx, toast } from '../../ui';
+import { Dialog, Notice, NumberField, Segmented, VectorField, cx, toast } from '../../ui';
 import type { SetupState } from '../setup/useSetup';
 
 const MAX_MEMBERS = 30;
@@ -41,7 +41,10 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   const [rows, setRows] = useState<Row[]>(() => [{ path: 'flow.speed', tiers: [],
     text: [0.75, 1, 1.25].map((f) => significant(toDisplay('speed', spec.flow.speed*f, speedUnit), 3)).join(', ') }]);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<'parameters' | 'mesh_study'>('parameters');
+  const [mode, setMode] = useState<'parameters' | 'mesh_study' | 'trim'>('parameters');
+  const hasDisks = !!spec?.elements?.actuator_disks?.length;
+  const origin = (spec?.references?.origin || [0, 0, 0]) as [number, number, number];
+  const [trim, setTrim] = useState({ mass_kg: 1, cg: origin, max_iterations: 6 });
   const [study, setStudy] = useState({ ratio: 1.4, max_levels: 3, tolerance: 2 });
 
   const parsed = useMemo(() => rows.map((row) => {
@@ -61,6 +64,11 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   async function launch() {
     setBusy(true);
     try {
+      if (mode === 'trim') {
+        const batch = await s.launchTrim(name.trim() || 'Trim', { weight_n: trim.mass_kg * 9.80665, cg: trim.cg, max_iterations: trim.max_iterations });
+        onLaunched(batch.id);
+        return;
+      }
       if (mode === 'mesh_study') {
         const batch = await s.launchMeshStudy(name.trim() || 'Mesh study', { ratio: study.ratio, max_levels: study.max_levels, tolerance: study.tolerance / 100 });
         onLaunched(batch.id);
@@ -74,9 +82,21 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title="Launch a batch"
     description="Run several simulations from this setup, varying one parameter (a sweep) or several (a grid). Each member is an ordinary simulation with its own results.">
     <div className="space-y-4">
-      <Segmented label="Batch type" value={mode} onChange={setMode} options={[{ value: 'parameters', label: 'Parameter sweep' }, { value: 'mesh_study', label: 'Mesh-independence study' }]} />
+      <Segmented label="Batch type" value={mode} onChange={setMode} options={[{ value: 'parameters', label: 'Parameter sweep' }, { value: 'mesh_study', label: 'Mesh-independence study' },
+        { value: 'trim', label: 'Forward-flight trim', disabled: !hasDisks, title: hasDisks ? undefined : 'Add actuator disks (Elements) first.' }]} />
       <label className="block text-sm"><span className="label">Batch name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
-      {mode === 'mesh_study' ? <div className="space-y-3">
+      {mode === 'trim' ? <div className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <NumberField label="Vehicle mass" unit="kg" value={trim.mass_kg} min={0.001} step={0.1} onChange={(mass_kg) => setTrim({ ...trim, mass_kg })} hint={`Weight ${significant(trim.mass_kg * 9.80665, 3)} N`} />
+          <NumberField label="At most" unit="iterations" value={trim.max_iterations} min={2} max={10} step={1} onChange={(max_iterations) => setTrim({ ...trim, max_iterations })} />
+        </div>
+        <VectorField label="Centre of gravity · m" value={trim.cg} onChange={(cg) => setTrim({ ...trim, cg })} />
+        <p className="hint">Each iteration is a full simulation at the current pitch and disk thrusts. Its drag, lift and pitching moment give the next pitch (thrust tilted to overcome drag), total thrust (holding the weight) and front/rear split (cancelling the pitching moment about the centre of gravity). It stops when the pitch changes by less than 0.75 degrees and the thrust by less than 2 %.</p>
+        <div className="flex justify-end gap-2">
+          <button className="btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn-primary" disabled={busy || !hasDisks} onClick={launch}>{busy ? 'Starting…' : 'Start the trim'}</button>
+        </div>
+      </div> : mode === 'mesh_study' ? <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-3">
           <NumberField label="Refinement ratio" value={study.ratio} min={1.2} max={2} step={0.1} onChange={(ratio) => setStudy({ ...study, ratio })} hint="Background cells per level" />
           <NumberField label="At most" unit="levels" value={study.max_levels} min={2} max={5} step={1} onChange={(max_levels) => setStudy({ ...study, max_levels })} />

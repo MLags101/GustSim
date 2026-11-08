@@ -212,6 +212,19 @@ def rotor_detect(identifier:str,body:dict):
     if not isinstance(patches,list) or not all(isinstance(p,str) for p in patches):raise ValueError('patches must be a list of surface names')
     return rotors.detect(identifier,patches)
 
+@app.post('/api/geometry/{identifier}/motor-detect')
+def motor_detect(identifier:str,body:dict|None=None):
+    """Suggested actuator disks on a multirotor's motor pads, seen along `up` (a suggestion)."""
+    from . import rotors
+    body=body or {}
+    try:
+        up=tuple(float(v) for v in body.get('up',(0,0,1)));forward=body.get('forward')
+        forward=tuple(float(v) for v in forward) if forward is not None else None
+    except (TypeError,ValueError) as e:raise ValueError('up and forward must be 3-vectors') from e
+    if len(up)!=3 or (forward is not None and len(forward)!=3):raise ValueError('up and forward must be 3-vectors')
+    db.geometry(identifier)
+    return rotors.detect_motors(identifier,up,forward)
+
 @app.post('/api/geometry/{identifier}/rotor-suggestion')
 def rotor_suggestion(identifier:str, request:RotorSuggestion): return presets.rotor_suggestion(identifier,request)
 

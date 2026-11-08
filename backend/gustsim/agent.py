@@ -97,6 +97,9 @@ TOOLS = [
         "patches": {"type": "array", "items": {"type": "string"}, "minItems": 1},
         "rpm": {"type": "number"},
     }, ("geometry_id", "patches")),
+    _tool("gustsim_detect_motors", "Suggest actuator disks for a multirotor: finds the motor pads in the top-down footprint (seen along up) and sizes the largest standard propeller that leaves a gap between neighbours. Returns disks to put in spec.elements.actuator_disks with a thrust_n each (experimental). A suggestion, not a measurement.", {
+        "geometry_id": {"type": "string"}, "up": VEC, "forward": VEC,
+    }, ("geometry_id",)),
     _tool("gustsim_preset", "Build a typed pipe, external-object, or rotor setup. Does not mesh or solve. The spec comes back with use_case.confirmed false: read the review notes, the report, and layer_plan, then set use_case.confirmed to true only when the dimensions, fluid point, and directions are acceptable. direction is the travel direction of the object through still fluid. tier basic, regular or advanced picks a resolved mesh and solver budget. A ground other than none is experimental. regime transonic (Mach 0.3-1.2, rhoSimpleFoam) or supersonic (Mach 1.05+, time-marching rhoCentralFoam) makes an aerodynamics setup compressible (experimental, air only); a propeller can be transonic with some axial inflow: give mach (or speed) and altitude_m (ISA) or pressure_pa and temperature_k.", {
         "geometry_id": {"type": "string"},
         "kind": {"type": "string", "enum": ["pipe", "aerodynamics", "propeller"]},
@@ -138,10 +141,13 @@ TOOLS = [
     _tool("gustsim_results", "Read the loads of a completed solve run (a simulation's results_run_id): forces and moments in the wind frame and the object (body) frame with pressure and viscous parts, coefficients and references, per-part loads, rotor thrust, torque, power and efficiency, the convergence verdict, and the evidence states. include_insights adds the rule-based insights (heuristics, never a status).", {
         "run_id": {"type": "string"}, "include_insights": {"type": "boolean"},
     }, ("run_id",)),
-    _tool("gustsim_batch", "Queue up to thirty simulations from one confirmed base spec. kind sweep varies one parameter, grid takes the product of several, and variants lists labelled overrides. Only these paths can vary: " + ", ".join(STUDY_PATHS) + ". A geometry_id variant must keep the base geometry's surface names and fit its domain. Members whose volume mesh would be identical (a speed or RPM sweep) share one mesh. kind mesh_study takes no parameters: it refines the base mesh level by level (background cells times ratio), queues each level after the previous finishes, stops when the load changes by less than the tolerance between the two finest converged levels, and reports the grid-convergence index. Review findings on the base must be read and passed back with acknowledge_warnings true, which then acknowledges them for every member.", {
+    _tool("gustsim_batch", "Queue up to thirty simulations from one confirmed base spec. kind sweep varies one parameter, grid takes the product of several, and variants lists labelled overrides. Only these paths can vary: " + ", ".join(STUDY_PATHS) + ". A geometry_id variant must keep the base geometry's surface names and fit its domain. Members whose volume mesh would be identical (a speed or RPM sweep) share one mesh. kind mesh_study takes no parameters: it refines the base mesh level by level (background cells times ratio), queues each level after the previous finishes, stops when the load changes by less than the tolerance between the two finest converged levels, and reports the grid-convergence index. kind trim iterates a multirotor with actuator disks to forward-flight trim: each iteration simulates the current pitch and front/rear disk thrusts, and the loads give the next pitch, total thrust and split that balance drag, weight and pitching moment about the centre of gravity (experimental). Review findings on the base must be read and passed back with acknowledge_warnings true, which then acknowledges them for every member.", {
         "name": {"type": "string"},
         "base": SPEC,
-        "kind": {"type": "string", "enum": ["sweep", "grid", "variants", "mesh_study"]},
+        "kind": {"type": "string", "enum": ["sweep", "grid", "variants", "mesh_study", "trim"]},
+        "trim": {"type": "object", "description": "kind trim (needs actuator disks on the base): weight_n, cg [x, y, z] in m, max_iterations (2-10), tolerance_deg.",
+                 "properties": {"weight_n": {"type": "number"}, "cg": VEC, "max_iterations": {"type": "integer"}, "tolerance_deg": {"type": "number"}},
+                 "required": ["weight_n", "cg"], "additionalProperties": False},
         "mesh_study": {"type": "object", "description": "kind mesh_study: ratio (1.2-2, background cells per level), max_levels (2-5), tolerance (fraction), metric (auto, cd, cl, drag_n, thrust_n, torque_nm, pressure_drop_pa).",
                        "properties": {"ratio": {"type": "number"}, "max_levels": {"type": "integer"}, "tolerance": {"type": "number"},
                                       "metric": {"type": "string"}}, "additionalProperties": False},
@@ -537,6 +543,16 @@ class Session:
                 out["note"] = "The blade sense could not be told; check the sign of the thrust after the first run."
         return out
 
+    def gustsim_detect_motors(self, geometry_id, up=None, forward=None):
+        body = {"up": up or [0, 0, 1]}
+        if forward is not None:
+            body["forward"] = forward
+        reply = self.request("POST", f"/api/geometry/{geometry_id}/motor-detect", json_body=body, timeout=120)
+        if not reply.ok:
+            return _failure(reply)
+        return {"ok": True, **reply.body, "suggestion": True,
+                "next": "Review the disk positions, give each a thrust_n (N, pushing the vehicle along +axis), and put them in spec.elements.actuator_disks. Actuator disks are experimental."}
+
     def gustsim_preset(self, **request):
         reply = self.request("POST", "/api/presets/preview", json_body=request, timeout=120)
         if not reply.ok:
@@ -777,7 +793,7 @@ class Session:
                 out["note"] = "Some results documents are not built yet. The results package runs after the solve; wait for the simulation to complete."
         return out
 
-    def gustsim_batch(self, name, base, kind, parameters=None, variants=None, tags=None, acknowledge_warnings=False, auto_review=True, mesh_study=None):
+    def gustsim_batch(self, name, base, kind, parameters=None, variants=None, tags=None, acknowledge_warnings=False, auto_review=True, mesh_study=None, trim=None):
         checked, blocked = self._ready(base, acknowledge_warnings)
         if blocked:
             return blocked
@@ -785,6 +801,8 @@ class Session:
                 "tags": list(tags or []), "auto_review": bool(auto_review), "acknowledge_review": bool(acknowledge_warnings)}
         if kind == "mesh_study":
             body["mesh_study"] = mesh_study or {}
+        if kind == "trim":
+            body["trim"] = trim
         reply = self.request("POST", "/api/batches", json_body=body, timeout=300)
         if not reply.ok:
             failure = _failure(reply)
@@ -800,7 +818,7 @@ class Session:
             counts[member["status"]] = counts.get(member["status"], 0) + 1
         return {"ok": True, "id": body.get("id"), "name": body.get("name"), "kind": body.get("kind"), "counts": counts,
                 "members": members, "series": body.get("series") or [], "shared_meshes": body.get("shared_meshes") or [],
-                "mesh_study": body.get("mesh_study"),
+                "mesh_study": body.get("mesh_study"), "trim": body.get("trim"),
                 "next": "Members awaiting_review need gustsim_continue_simulation on the member that owns the shared mesh. "
                         "Compare completed members with gustsim_compare on their results_run_id."}
 

@@ -125,6 +125,12 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 - Steady MRF at zero inflow (hover) is poorly posed and needs many iterations. A small axial speed settles faster.
 - A second rotor is experimental.
 
+**Whole multirotors (actuator disks, experimental)**
+1. Call `gustsim_detect_motors` on the frame. It returns one disk per motor pad, sized to the largest standard propeller that fits.
+2. Give each disk a `thrust_n` and put the disks in `spec.elements.actuator_disks`. Each disk is a fixed-thrust momentum source with no blades or swirl, and it works in hover.
+3. `gustsim_results` returns the body loads, which include the downwash. `elements.actuator_disks` gives each disk's measured through-flow and an ideal momentum-theory induced velocity and power. These are estimates.
+4. For forward flight, call `gustsim_batch` with `kind: trim` and `trim: {weight_n, cg}`. Iterations follow until the pitch and the front/rear thrusts hold the weight, overcome the drag and cancel the pitching moment. `gustsim_batch_status` shows each iteration and the latest estimate.
+
 **Comparing candidate designs**
 - Candidates that keep the same surface names and fit the base domain can be one `gustsim_batch` with `kind: variants` and `{"geometry_id": ...}` overrides.
 - Otherwise give each candidate its own preset and simulation, then use `gustsim_compare` on their `results_run_id`s.

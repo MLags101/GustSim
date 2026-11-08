@@ -38,6 +38,7 @@ parser.add_argument('--transient',action='store_true',help='v2: steady start, th
 parser.add_argument('--adjoint',action='store_true',help='v2: adjoint design-advice sensitivity after the steady solve (external, no rotating parts)')
 parser.add_argument('--morph',action='store_true',help='v2: one design box and a short shape morph; implies --adjoint')
 parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
+parser.add_argument('--actuator-disks',action='store_true',help='v2: two actuator disks (2 N each) above the sphere in a 2 m/s flow, experimental')
 parser.add_argument('--compile-only',action='store_true',help='Validate and write the case without OpenFOAM (any OS)')
 parser.add_argument('--compressible-rotor',action='store_true',help='v2: transonic MRF rotor (the sphere spun to a tip Mach near 0.6 at inflow Mach 0.15), experimental')
 args=parser.parse_args()
@@ -47,7 +48,7 @@ if args.wheels or args.onground:
     if args.mode!='external':raise SystemExit('--onground and --wheels need --mode external')
 if args.multi_mrf:args.mode='rotor'
 if args.openings:args.mode='internal'
-elements=bool(args.onground or args.wheels or args.multi_mrf or args.porous or args.openings)
+elements=bool(args.onground or args.wheels or args.multi_mrf or args.porous or args.openings or args.actuator_disks)
 if args.transient and args.mode!='external':raise SystemExit('--transient needs --mode external')
 if args.morph:args.adjoint=True
 if args.adjoint and args.mode!='external':raise SystemExit('--adjoint needs --mode external')
@@ -182,6 +183,10 @@ if args.adjoint:
     s.flow.turbulence='laminar'
     if args.morph:
         s.elements.design_boxes=[DesignBox(name='nose',center=(.05,0,0),dimensions=(.12,.12,.12),control_points=(4,4,4),max_displacement_m=.002)]
+if args.actuator_disks:
+    from gustsim.models import ActuatorDisk
+    s.flow.speed=2;s.solver.iterations=max(s.solver.iterations,150)
+    s.elements.actuator_disks=[ActuatorDisk(name=f'motor{i}',center=(x,0,.2),axis=(0,0,1),diameter_m=.16,thrust_n=2.0) for i,x in ((1,-.12),(2,.12))]
 if args.iterations:s.solver.iterations=args.iterations
 if args.openings:
     inlet=next(b.patch for b in s.boundaries if b.kind=='velocity_inlet')
@@ -320,3 +325,10 @@ if args.static:
         view=db.claim(('post',));assert view and view['kind']=='view';process_job(view)
         assert db.run(view['id'])['status']=='completed',db.run(view['id'])['error']
     print(f'All {expected} automatic views completed on the static rotor solution')
+
+if args.actuator_disks:
+    disks=json.loads((root/'results/elements.json').read_text())['actuator_disks']
+    print(json.dumps(disks,indent=2))
+    for disk in disks:
+        # The source pushes the air along -axis (down): the measured through-flow must follow it.
+        assert disk.get('measured_through_flow_m_s',0)>0,disk

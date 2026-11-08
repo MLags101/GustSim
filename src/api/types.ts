@@ -45,10 +45,18 @@ export type StudyPath = 'flow.speed' | 'flow.alpha_deg' | 'flow.beta_deg' | 'env
 export interface BatchSummary { id: string; name: string; created: number; kind: string }
 export interface BatchDetail {
   id: string; name: string; kind: string; created: number;
-  definition: { kind: 'sweep' | 'grid' | 'variants' | 'mesh_study'; parameters: { path: StudyPath; values: (number | string)[] }[] };
+  definition: { kind: 'sweep' | 'grid' | 'variants' | 'mesh_study' | 'trim'; parameters: { path: StudyPath; values: (number | string)[] }[] };
   members: Simulation[]; shared_meshes: string[];
   series: { x: StudyPath; y: string; points: { x: number | string; y: number; simulation_id: string }[] }[];
   mesh_study?: MeshStudyState;
+  trim?: TrimState;
+}
+/** Forward-flight trim with actuator disks (backend trim.py). */
+export interface TrimStep { pitch_deg: number; thrust_n: number; front_n: number; rear_n: number; pitch_balanced: boolean; drag_n: number; lift_n: number; converged: boolean }
+export interface TrimState {
+  state: 'running' | 'continue' | 'trimmed' | 'not_trimmed' | 'stopped'; settings: { weight_n: number; cg: Vec3; max_iterations: number; tolerance_deg: number };
+  iterations: { id: string; iteration: number; status: string; pitch_deg: number; front_n: number; rear_n: number; numerical: string | null; next: TrimStep | null }[];
+  result: TrimStep | null; note: string;
 }
 /** Mesh-independence study (backend mesh_study.py): levels, verdict and grid-convergence index. */
 export interface MeshStudyState {

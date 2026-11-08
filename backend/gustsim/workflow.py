@@ -85,6 +85,9 @@ def mesh_identity(spec):
             'porous': [p.model_dump(mode='json', include={'name','center','axis','up','width_m','height_m','thickness_m'}) for p in s.elements.porous],
             'ground': s.environment.model_dump(mode='json', include={'ride_height_m','yaw_deg'}),
             'free_surface': s.free_surface.waterline_z if s.free_surface else None}
+    if s.elements.actuator_disks:
+        # The disk's cells and refinement shape the mesh; its thrust does not (trim iterations reuse it).
+        data['disks'] = [d.model_dump(mode='json', include={'name', 'center', 'axis', 'diameter_m', 'thickness_m'}) for d in s.elements.actuator_disks]
     if s.compressible is not None:
         # Supersonic shock refinement follows the Mach cone, so the Mach number shapes the mesh.
         data['compressible'] = {'regime': s.compressible.regime,

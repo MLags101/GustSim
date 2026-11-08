@@ -178,10 +178,15 @@ def advance(identifier):
     if not borrowed:
         for other in dependents(identifier):
             advance(other)
-    if simulation['plan'].get('mesh_study') and state['status'] in ('completed', 'failed', 'cancelled'):
-        # A mesh study queues its next, finer level once this one has finished (batches.py).
-        from .batches import advance_mesh_study
-        advance_mesh_study(simulation['plan']['study_id'])
+    if state['status'] in ('completed', 'failed', 'cancelled'):
+        # Sequential studies queue their next member once this one has finished (batches.py):
+        # a mesh study its next finer level, a trim its next attitude.
+        if simulation['plan'].get('mesh_study'):
+            from .batches import advance_mesh_study
+            advance_mesh_study(simulation['plan']['study_id'])
+        elif simulation['plan'].get('trim'):
+            from .batches import advance_trim
+            advance_trim(simulation['plan']['study_id'])
     return state
 
 

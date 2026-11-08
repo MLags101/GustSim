@@ -1,6 +1,88 @@
 {
  "components": {
   "schemas": {
+   "ActuatorDisk": {
+    "additionalProperties": false,
+    "description": "A propeller as a momentum source (experimental): a cylinder of cells that adds `thrust_n`\nto the air along -`axis`, so the vehicle is pushed along +`axis`. Uniform loading, no swirl;\nworks in hover. Cheap for whole multirotors; MRF resolves the blades instead.",
+    "properties": {
+     "axis": {
+      "default": [
+       0,
+       0,
+       1
+      ],
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "Axis",
+      "type": "array"
+     },
+     "center": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "Center",
+      "type": "array"
+     },
+     "diameter_m": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 100.0,
+      "title": "Diameter M",
+      "type": "number"
+     },
+     "name": {
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,30}$",
+      "title": "Name",
+      "type": "string"
+     },
+     "thickness_m": {
+      "anyOf": [
+       {
+        "exclusiveMinimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Thickness M"
+     },
+     "thrust_n": {
+      "maximum": 10000000.0,
+      "minimum": 0.0,
+      "title": "Thrust N",
+      "type": "number"
+     }
+    },
+    "required": [
+     "name",
+     "center",
+     "diameter_m",
+     "thrust_n"
+    ],
+    "title": "ActuatorDisk",
+    "type": "object"
+   },
    "AdaptiveSource": {
     "additionalProperties": false,
     "description": "Refinement surface derived from a solved attempt (adaptive mesh refinement).",
@@ -58,7 +140,8 @@
        "sweep",
        "grid",
        "variants",
-       "mesh_study"
+       "mesh_study",
+       "trim"
       ],
       "title": "Kind",
       "type": "string"
@@ -93,6 +176,16 @@
       "maxItems": 20,
       "title": "Tags",
       "type": "array"
+     },
+     "trim": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Trim"
+       },
+       {
+        "type": "null"
+       }
+      ]
      },
      "variants": {
       "items": {
@@ -664,6 +757,14 @@
    "Elements": {
     "additionalProperties": false,
     "properties": {
+     "actuator_disks": {
+      "items": {
+       "$ref": "#/components/schemas/ActuatorDisk"
+      },
+      "maxItems": 16,
+      "title": "Actuator Disks",
+      "type": "array"
+     },
      "design_boxes": {
       "items": {
        "$ref": "#/components/schemas/DesignBox"
@@ -2692,6 +2793,55 @@
     "title": "TimeControl",
     "type": "object"
    },
+   "Trim": {
+    "additionalProperties": false,
+    "description": "Forward-flight trim of a multirotor with actuator disks (trim.py): the weight and centre of\ngravity; the speed and body axes come from the base configuration.",
+    "properties": {
+     "cg": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "Cg",
+      "type": "array"
+     },
+     "max_iterations": {
+      "default": 6,
+      "maximum": 10.0,
+      "minimum": 2.0,
+      "title": "Max Iterations",
+      "type": "integer"
+     },
+     "tolerance_deg": {
+      "default": 0.75,
+      "exclusiveMinimum": 0.0,
+      "maximum": 10.0,
+      "title": "Tolerance Deg",
+      "type": "number"
+     },
+     "weight_n": {
+      "exclusiveMinimum": 0.0,
+      "maximum": 10000000.0,
+      "title": "Weight N",
+      "type": "number"
+     }
+    },
+    "required": [
+     "weight_n",
+     "cg"
+    ],
+    "title": "Trim",
+    "type": "object"
+   },
    "UseCase": {
     "additionalProperties": false,
     "properties": {
@@ -3561,6 +3711,62 @@
      }
     },
     "summary": "Export Geometry"
+   }
+  },
+  "/api/geometry/{identifier}/motor-detect": {
+   "post": {
+    "description": "Suggested actuator disks on a multirotor's motor pads, seen along `up` (a suggestion).",
+    "operationId": "motor_detect_api_geometry__identifier__motor_detect_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Motor Detect"
    }
   },
   "/api/geometry/{identifier}/prepare": {

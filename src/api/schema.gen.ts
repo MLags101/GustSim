@@ -232,6 +232,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/geometry/{identifier}/motor-detect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Motor Detect
+         * @description Suggested actuator disks on a multirotor's motor pads, seen along `up` (a suggestion).
+         */
+        post: operations["motor_detect_api_geometry__identifier__motor_detect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/geometry/{identifier}/prepare": {
         parameters: {
             query?: never;
@@ -951,6 +971,41 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * ActuatorDisk
+         * @description A propeller as a momentum source (experimental): a cylinder of cells that adds `thrust_n`
+         *     to the air along -`axis`, so the vehicle is pushed along +`axis`. Uniform loading, no swirl;
+         *     works in hover. Cheap for whole multirotors; MRF resolves the blades instead.
+         */
+        ActuatorDisk: {
+            /**
+             * Axis
+             * @default [
+             *       0,
+             *       0,
+             *       1
+             *     ]
+             */
+            axis: [
+                number,
+                number,
+                number
+            ];
+            /** Center */
+            center: [
+                number,
+                number,
+                number
+            ];
+            /** Diameter M */
+            diameter_m: number;
+            /** Name */
+            name: string;
+            /** Thickness M */
+            thickness_m?: number | null;
+            /** Thrust N */
+            thrust_n: number;
+        };
+        /**
          * AdaptiveSource
          * @description Refinement surface derived from a solved attempt (adaptive mesh refinement).
          */
@@ -989,7 +1044,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "sweep" | "grid" | "variants" | "mesh_study";
+            kind: "sweep" | "grid" | "variants" | "mesh_study" | "trim";
             mesh_study?: components["schemas"]["MeshStudy"] | null;
             /** Name */
             name: string;
@@ -997,6 +1052,7 @@ export interface components {
             parameters?: components["schemas"]["StudyParameter"][];
             /** Tags */
             tags?: string[];
+            trim?: components["schemas"]["Trim"] | null;
             /** Variants */
             variants?: components["schemas"]["Variant"][];
         };
@@ -1333,6 +1389,8 @@ export interface components {
         };
         /** Elements */
         Elements: {
+            /** Actuator Disks */
+            actuator_disks?: components["schemas"]["ActuatorDisk"][];
             /** Design Boxes */
             design_boxes?: components["schemas"]["DesignBox"][];
             /** Openings */
@@ -2404,6 +2462,31 @@ export interface components {
              */
             sliding_mesh: boolean;
         };
+        /**
+         * Trim
+         * @description Forward-flight trim of a multirotor with actuator disks (trim.py): the weight and centre of
+         *     gravity; the speed and body axes come from the base configuration.
+         */
+        Trim: {
+            /** Cg */
+            cg: [
+                number,
+                number,
+                number
+            ];
+            /**
+             * Max Iterations
+             * @default 6
+             */
+            max_iterations: number;
+            /**
+             * Tolerance Deg
+             * @default 0.75
+             */
+            tolerance_deg: number;
+            /** Weight N */
+            weight_n: number;
+        };
         /** UseCase */
         UseCase: {
             /**
@@ -2957,6 +3040,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    motor_detect_api_geometry__identifier__motor_detect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

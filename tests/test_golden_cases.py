@@ -75,6 +75,15 @@ def rotor_transonic():
                                           regime='transonic', mach=0.3, altitude_m=0))['spec']
 
 
+def actuator_disks():
+    g = geometry.add_primitive(Primitive(shape='sphere', radius=.1))
+    names = [p['name'] for p in g['patches']]
+    spec = presets.generate(PresetRequest(geometry_id=g['id'], kind='aerodynamics', patches=names, speed=5))['spec']
+    spec['elements']['actuator_disks'] = [{'name': f'motor{i}', 'center': [x, 0, .2], 'axis': [0, 0, 1], 'diameter_m': .16, 'thrust_n': 2.0}
+                                          for i, x in ((1, -.12), (2, .12))]
+    return spec
+
+
 def as_v1(build):
     def v1():
         data = build()
@@ -87,7 +96,7 @@ def as_v1(build):
 CASES = {'external_sst': as_v1(external_sst), 'internal_laminar': as_v1(internal_laminar),
          'rotor_mrf': as_v1(rotor_mrf), 'static_rotor': as_v1(static_rotor),
          'external_v2_regular': external_v2_regular, 'rotor_v2': rotor_mrf, 'internal_v2': internal_laminar,
-         'external_transonic': external_transonic, 'external_supersonic': external_supersonic, 'rotor_transonic': rotor_transonic}
+         'external_transonic': external_transonic, 'external_supersonic': external_supersonic, 'rotor_transonic': rotor_transonic, 'actuator_disks': actuator_disks}
 
 
 def compiled_files(root):

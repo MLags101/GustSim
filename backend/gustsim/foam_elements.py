@@ -224,8 +224,39 @@ def porous(spec, refinement_level):
     return geo, refine, actions, options, functions
 
 
+def disk_ends(disk):
+    axis = unit(disk.axis)
+    half = disk.thickness()/2
+    center = np.asarray(disk.center, dtype=float)
+    return axis, center - axis*half, center + axis*half
+
+
+def actuator_disks(spec, refinement_level):
+    """(geometry, refinement, topoSet actions, fvOptions entries, function objects) for the
+    actuator disks. The source adds thrust/rho (incompressible, kinematic) to the air along -axis
+    over the disk's cells (`volumeMode absolute`), the form Slipstream ran on v2606 (MIT). The
+    disk is refined to the surface level so its cylinder holds cells."""
+    geo, refine, actions, options, functions = [], [], [], [], ''
+    for disk in spec.elements.actuator_disks:
+        axis, p1, p2 = disk_ends(disk)
+        name = f'disk_{disk.name}'
+        radius = disk.diameter_m/2
+        geo.append(f"{name}Cylinder {{ type searchableCylinder; point1 {vector(p1 - axis*disk.thickness())}; "
+                   f"point2 {vector(p2 + axis*disk.thickness())}; radius {radius*1.1:.8g}; }}")
+        refine.append(f"{name}Cylinder {{ mode inside; levels ((1e15 {refinement_level})); }}")
+        actions.append(f"{{name {name}Cells;type cellSet;action new;source cylinderToCell;p1 {vector(p1)};p2 {vector(p2)};radius {radius:.8g};}}")
+        actions.append(f"{{name {name};type cellZoneSet;action new;source setToCellZone;set {name}Cells;}}")
+        source = -axis*disk.thrust_n/spec.fluid.density + 0.0  # + 0.0 avoids printing -0
+        options.append(f"// {disk.name}: {disk.thrust_n:.6g} N pushing the vehicle along {vector(axis)}\n"
+                       f"{name} {{ type vectorSemiImplicitSource; active yes; selectionMode cellZone; cellZone {name}; volumeMode absolute; "
+                       f"injectionRateSuSp {{ U ({vector(source)} 0); }} }}")
+        functions += (f'\n{name}Flow {{ type volFieldValue; libs (fieldFunctionObjects); regionType cellZone; name {name}; '
+                      'operation volAverage; fields (U); writeFields false; writeControl timeStep; writeInterval 1; errors warn; }')
+    return geo, refine, actions, options, functions
+
+
 def needs_toposet(spec):
-    return bool(spec.rotating_zones() or spec.elements.porous)
+    return bool(spec.rotating_zones() or spec.elements.porous or spec.elements.actuator_disks)
 
 
 def zone_list(spec):
@@ -233,4 +264,5 @@ def zone_list(spec):
     names = [zone_names(z)[2] for z in spec.rotating_zones()]
     for zone in spec.elements.porous:
         names += [f'porous_{zone.name}', f'porous_{zone.name}_up', f'porous_{zone.name}_down']
+    names += [f'disk_{disk.name}' for disk in spec.elements.actuator_disks]
     return names

@@ -1,0 +1,12 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class dictionary;
+ object fvOptions;
+}
+// motor1: 2 N pushing the vehicle along (0 0 1)
+disk_motor1 { type vectorSemiImplicitSource; active yes; selectionMode cellZone; cellZone disk_motor1; volumeMode absolute; injectionRateSuSp { U ((0 0 -1.66112956811) 0); } }
+// motor2: 2 N pushing the vehicle along (0 0 1)
+disk_motor2 { type vectorSemiImplicitSource; active yes; selectionMode cellZone; cellZone disk_motor2; volumeMode absolute; injectionRateSuSp { U ((0 0 -1.66112956811) 0); } }

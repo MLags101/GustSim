@@ -420,3 +420,19 @@ The plan is in the session plan file.
 - **Gate evidence.** `measurements` feeds the existing `mesh_study` gate evaluator.
 - **Where it appears.** The batch dialog has a "Mesh-independence study" mode, the batch page a study card (verdict, metric against cells, GCI), and the MCP `gustsim_batch` accepts `kind: mesh_study`.
 - **Not run.** No real study has run on the worker. The controller, GCI and verdict are unit-tested (`tests/test_mesh_study.py`), including an exact second-order case.
+
+**Phase 6: actuator disks, motor detection and trim (experimental, done)**
+- **Actuator disks** (`Elements.actuator_disks`, capability `actuator_disk`).
+  - Each disk is a `cylinderToCell` cellZone with a fixed-thrust `vectorSemiImplicitSource`, which adds thrust/ρ to the air along −axis, so the vehicle is pushed along +axis.
+  - The disk is refined to the surface level. Empty zones fail the mesh through the existing zone check.
+  - Thrust is physics-only in the mesh identity, so thrust changes reuse a mesh.
+  - The plan's `actuationDiskSource` was not used: it scales thrust with the upstream velocity and gives no thrust in hover.
+  - `elements.json` reports each disk's commanded thrust, disk loading, measured through-flow, and the ideal induced velocity and power from Glauert momentum theory, labelled as an estimate.
+- **Motor detection** (`rotors.detect_motors`, `POST /api/geometry/{id}/motor-detect`, MCP `gustsim_detect_motors`, the "Detect motors" button). It finds motor pads in the top-down footprint (numpy distance transform) and sizes the largest standard propeller that leaves a gap between neighbours.
+- **Trim** (`trim.py`, batch kind `trim`, MCP `kind: trim`).
+  - Each iteration is a full simulation at the current pitch, with the free stream turned and the geometry fixed, and at the current front/rear disk thrusts.
+  - Its wall loads give the next estimate: pitch = atan2(D, W − L), thrust = hypot(D, W − L), and a front/rear split that cancels the pitching moment about the centre of gravity.
+  - It stops when the pitch changes by less than 0.75° and the thrust by less than 2 %, or the iterations run out.
+  - It is sequenced by `pipeline.advance` like the mesh study, so it is restart-safe.
+- **UI.** The setup Elements step has a propeller (disk) editor with "Detect motors". The batch dialog has a "Forward-flight trim" mode, and the batch page a trim card.
+- **Not done:** swirl, radial loading and thrust-speed coupling of the disks. No disk combines with compressible flow.

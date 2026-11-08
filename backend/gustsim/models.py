@@ -231,6 +231,28 @@ class Wheel(Model):
         return self
 
 
+class ActuatorDisk(Model):
+    """A propeller as a momentum source (experimental): a cylinder of cells that adds `thrust_n`
+    to the air along -`axis`, so the vehicle is pushed along +`axis`. Uniform loading, no swirl;
+    works in hover. Cheap for whole multirotors; MRF resolves the blades instead."""
+    name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,30}$")
+    center: Vec3
+    axis: Vec3 = (0, 0, 1)
+    diameter_m: float = Field(gt=0, le=100)
+    thickness_m: float | None = Field(default=None, gt=0)
+    thrust_n: float = Field(ge=0, le=1e7)
+
+    @field_validator("axis")
+    @classmethod
+    def axis_nonzero(cls, v):
+        if sum(x*x for x in v) < 1e-12:
+            raise ValueError("Disk axis must be nonzero")
+        return v
+
+    def thickness(self):
+        return self.thickness_m or 0.15*self.diameter_m
+
+
 class PorousZone(Model):
     """Heat-exchanger-like resistance from two measured (velocity m/s, pressure drop Pa) points."""
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,30}$")
@@ -289,10 +311,12 @@ class Elements(Model):
     porous: list[PorousZone] = Field(default_factory=list)
     openings: list[Opening] = Field(default_factory=list)
     design_boxes: list[DesignBox] = Field(default_factory=list)
+    actuator_disks: list[ActuatorDisk] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def unique_names(self):
-        names = [z.name for z in self.rotating_zones] + [w.name for w in self.wheels] + [p.name for p in self.porous] + [b.name for b in self.design_boxes]
+        names = ([z.name for z in self.rotating_zones] + [w.name for w in self.wheels] + [p.name for p in self.porous]
+                 + [b.name for b in self.design_boxes] + [d.name for d in self.actuator_disks])
         if len(set(names)) != len(names):
             raise ValueError("Element names must be unique")
         if len({o.patch for o in self.openings}) != len(self.openings):
@@ -592,22 +616,40 @@ class MeshStudy(Model):
     metric: Literal["auto", "cd", "cl", "drag_n", "thrust_n", "torque_nm", "pressure_drop_pa"] = "auto"
 
 
+class Trim(Model):
+    """Forward-flight trim of a multirotor with actuator disks (trim.py): the weight and centre of
+    gravity; the speed and body axes come from the base configuration."""
+    weight_n: float = Field(gt=0, le=1e7)
+    cg: Vec3
+    max_iterations: int = Field(default=6, ge=2, le=10)
+    tolerance_deg: float = Field(default=0.75, gt=0, le=10)
+
+
 class Batch(Model):
     """Several simulations from one base setup (AirShaper-style batch runs). Only whitelisted
     paths can vary, so a batch can never write arbitrary configuration. A mesh study refines
     the base mesh level by level and needs no parameters."""
     name: str = Field(min_length=1, max_length=120)
     base: SimulationSpec
-    kind: Literal["sweep", "grid", "variants", "mesh_study"]
+    kind: Literal["sweep", "grid", "variants", "mesh_study", "trim"]
     parameters: list[StudyParameter] = Field(default_factory=list)
     variants: list[Variant] = Field(default_factory=list)
     mesh_study: MeshStudy | None = None
+    trim: Trim | None = None
     tags: list[str] = Field(default_factory=list, max_length=20)
     auto_review: bool = True
     acknowledge_review: bool = False
 
     @model_validator(mode="after")
     def shape(self):
+        if self.kind == "trim":
+            if self.parameters or self.variants:
+                raise ValueError("A trim study iterates the attitude; it takes no parameters or variants")
+            if self.trim is None:
+                raise ValueError("Give the weight and centre of gravity for the trim")
+            if not self.base.elements.actuator_disks:
+                raise ValueError("Trim needs actuator disks on the base configuration")
+            return self
         if self.kind == "mesh_study":
             if self.parameters or self.variants:
                 raise ValueError("A mesh study refines the base mesh; it takes no parameters or variants")

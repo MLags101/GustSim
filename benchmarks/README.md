@@ -34,6 +34,8 @@ A passed gate never promotes a capability by itself. Promotion from `experimenta
 | `square_cylinder` | Transient | `reference` | Square cylinder, Re = 22 000 (URANS/DES): Strouhal within 10% |
 | `hydrostatic_box` | Free surface | `reference` | Still water in a box: hydrostatic pressure within 1% |
 | `dtc_resistance` | Free surface | `reference` | DTC hull, calm water: total resistance coefficient within 7% of the towing-tank value |
+| `actuator_disk_momentum` | Actuator disks | `reference` | Isolated disk in a uniform stream, refined and converged: far-wake velocity increment within 5% of ideal momentum theory 2·v_i, with v_i from T = 2ρA·v_i·(V + v_i) |
+| `compressible_rotor_consistency` | Compressible MRF rotor | `compressible_rotor_consistency` | The same rotor at low tip Mach on one mesh: rhoSimpleFoam MRF thrust and torque within 3% of simpleFoam MRF |
 | `oblique_shock_wedge` | Supersonic compressible | `oblique_shock_wedge` | Inviscid 15° wedge at Mach 2.5: shock angle, measured alongside the wedge by the outermost compression (`benchmarks.shock_angle_from_samples`), within 2% of the θ-β-M weak solution |
 | `conical_shock_cone` | Supersonic compressible | `conical_shock_cone` | 15° half-angle cone at Mach 2: shock angle within 4% of Taylor–Maccoll (33.91°), with the compression threshold reported (Slipstream measured 32.7° to 30.8° for 5–15% thresholds) |
 | `low_mach_consistency` | Transonic compressible | `low_mach_consistency` | rhoSimpleFoam with constant transport against simpleFoam on the same mesh at Mach 0.15: each coefficient within 2% |

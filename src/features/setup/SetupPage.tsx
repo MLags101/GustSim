@@ -11,7 +11,7 @@ import { Badge, Check as CheckBox, EmptyState, ExperimentalBadge, Field, Notice,
 import { ViewerFrame } from '../../viewer/ViewerFrame';
 import { useViewerTheme } from '../../viewer/theme';
 import { ComponentList } from './ComponentList';
-import { DesignEditor, OpeningsEditor, RadiatorsEditor, RotorsEditor, WheelsEditor } from './ElementsEditor';
+import { DesignEditor, DisksEditor, OpeningsEditor, RadiatorsEditor, RotorsEditor, WheelsEditor } from './ElementsEditor';
 import { BatchDialog } from '../batches/BatchDialog';
 import { RotorCard } from './RotorCard';
 import { useAgentBridge } from '../../agent/BrowserTools';
@@ -246,6 +246,7 @@ function ElementsSection({ s }: { s: SetupState }) {
       <p className="hint mt-1">A frozen-rotor (MRF) solution predicts mean thrust and torque at one blade position; blade-passing unsteadiness is not resolved.</p>
     </div> : null}
     {intent.kind === 'propeller' && <RotorsEditor s={s} />}
+    {intent.kind === 'aerodynamics' && <DisksEditor s={s} />}
     {intent.kind === 'aerodynamics' && <WheelsEditor s={s} />}
     {intent.kind !== 'pipe' && <RadiatorsEditor s={s} />}
     {intent.kind !== 'propeller' && <OpeningsEditor s={s} />}

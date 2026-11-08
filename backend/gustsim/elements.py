@@ -34,6 +34,44 @@ def efficiency(thrust, advance, power):
     return value if value <= 1 else None
 
 
+def momentum_theory(thrust, area, density, axial, edgewise=0.0):
+    """Ideal (momentum-theory) induced velocity and power of a disk producing `thrust`, with the
+    free stream entering it at `axial` (positive along the pushed air) and `edgewise` across it:
+    T = 2 rho A v_i sqrt((V_ax + v_i)^2 + V_edge^2) (Glauert), P = T (V_ax + v_i). An estimate."""
+    if thrust <= 0 or area <= 0:
+        return {'induced_velocity_m_s': 0.0, 'ideal_power_w': 0.0}
+    low, high = 0.0, max(1.0, math.sqrt(thrust/(2*density*area))*4 + abs(axial) + abs(edgewise))
+    for _ in range(200):
+        mid = (low + high)/2
+        if 2*density*area*mid*math.hypot(axial + mid, edgewise) < thrust:
+            low = mid
+        else:
+            high = mid
+    induced = (low + high)/2
+    return {'induced_velocity_m_s': induced, 'ideal_power_w': thrust*(axial + induced)}
+
+
+def disks(spec, case=None, window=None):
+    out = []
+    velocity = np.asarray(spec.flow.velocity(), dtype=float)
+    for disk in spec.elements.actuator_disks:
+        axis = np.asarray(disk.axis, float)/np.linalg.norm(disk.axis)
+        area = math.pi*disk.diameter_m**2/4
+        # Free stream through the disk along the pushed air (-axis), and across it.
+        axial = float(velocity@(-axis))
+        edgewise = float(np.linalg.norm(velocity - (velocity@axis)*axis))
+        entry = {'name': disk.name, 'center': list(disk.center), 'axis': axis.tolist(), 'diameter_m': disk.diameter_m,
+                 'thrust_n': disk.thrust_n, 'disk_loading_pa': disk.thrust_n/area,
+                 **momentum_theory(disk.thrust_n, area, spec.fluid.density, axial, edgewise),
+                 'basis': 'Commanded thrust; induced velocity and power from ideal momentum theory (an estimate, not measured)'}
+        if case is not None:
+            u = _mean(case, f'disk_{disk.name}Flow', slice(1, 4), window)
+            if u is not None:
+                entry['measured_through_flow_m_s'] = float(np.asarray(u)@(-axis))
+        out.append(entry)
+    return out
+
+
 def build(spec, result, case=None):
     from .forces import window_of
     window = window_of(case) if case is not None else None
@@ -109,5 +147,6 @@ def build(spec, result, case=None):
                              'mass_flow_kg_s': flux*spec.fluid.density if flux is not None else None,
                              'mean_pressure_pa': pressures.get(boundary.patch)})
     return {'schema': 'gustsim.elements/1', 'rotating_zones': zones, 'wheels': wheels, 'porous': porous, 'openings': openings,
+            'actuator_disks': disks(spec, case, window),
             'notes': {'flux_sign': 'Positive volume flow leaves the domain through the boundary',
                       'porous': 'Measured pressure drop is the difference of zone-averaged pressures just upstream and downstream; the curve value at the measured mean velocity is shown for comparison'}}

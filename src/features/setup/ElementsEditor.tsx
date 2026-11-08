@@ -4,7 +4,7 @@ import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
 import { significant } from '../../lib/units';
 import { ExperimentalBadge, NumberField, Segmented, SelectField, Spinner, Switch, VectorField, cx, toast } from '../../ui';
-import type { DesignBoxDraft, ElementsDraft, OpeningElement, PorousElement, SetupState, ZoneElement } from './useSetup';
+import type { DesignBoxDraft, DiskElement, ElementsDraft, OpeningElement, PorousElement, SetupState, ZoneElement } from './useSetup';
 
 function ElementCard({ icon, title, children, actions }: { icon: React.ReactNode; title: string; children: React.ReactNode; actions?: React.ReactNode }) {
   return <section aria-label={title} className="rounded-xl border border-line p-3.5">
@@ -86,6 +86,45 @@ export function RadiatorsEditor({ s }: { s: SetupState }) {
       {fit[p.name]?.error ? <p className="text-xs text-danger">{fit[p.name].error}</p>
         : fit[p.name] ? <p className="hint">Fitted Darcy–Forchheimer: d = {significant(fit[p.name].d, 3)} 1/m², f = {significant(fit[p.name].f, 3)} 1/m (Δp = {significant(fit[p.name].a, 3)}·v + {significant(fit[p.name].b, 3)}·v²).</p> : null}
     </div>)}
+  </ElementCard>;
+}
+
+/** Propellers as actuator disks (fixed thrust momentum sources), e.g. every rotor of a drone. */
+export function DisksEditor({ s }: { s: SetupState }) {
+  const [elements, set] = useElements(s);
+  const list = elements.actuator_disks || [];
+  const geometry = s.geometry.data!;
+  const [busy, setBusy] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
+  const update = (i: number, change: Partial<DiskElement>) => set({ actuator_disks: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
+  const up = ((s.spec as any)?.references?.object_up || [0, 0, 1]) as Vec3;
+  async function detect() {
+    setBusy(true); setReason(null);
+    try {
+      const found = await post<{ disks: { name: string; center: Vec3; axis: Vec3; diameter_m: number }[]; reason: string | null; note?: string }>(`/geometry/${geometry.id}/motor-detect`, { up });
+      if (!found.disks.length) setReason(found.reason || 'No motors found');
+      else { set({ actuator_disks: found.disks.map((d) => ({ ...d, thrust_n: list[0]?.thrust_n ?? 2 })) }); toast.success(`${found.disks.length} motors found. ${found.note || ''}`); }
+    } catch (e) { toast.error(e); } finally { setBusy(false); }
+  }
+  const center = geometry.bounds[0].map((v, i) => (v + geometry.bounds[1][i]) / 2) as Vec3;
+  const size = Math.max(...geometry.bounds[1].map((v, i) => v - geometry.bounds[0][i]));
+  const total = list.reduce((sum, d) => sum + (d.thrust_n || 0), 0);
+  return <ElementCard icon={<Fan size={16} />} title="Propellers (actuator disks)" actions={<>
+    <button className="btn-secondary btn-sm" disabled={busy} onClick={detect}>{busy ? <Spinner label="Detecting" /> : 'Detect motors'}</button>
+    <button className="btn-secondary btn-sm" onClick={() => set({ actuator_disks: [...list, { name: `motor${list.length + 1}`, center, axis: up, diameter_m: Math.round(size * 30) / 100, thrust_n: 2 }] })}><Plus size={13} />Add</button></>}>
+    {!list.length && <p className="hint">Each propeller adds its thrust to the air as a disk of momentum, so a whole multirotor runs on one mesh with no rotating parts. Detect motors finds the motor pads seen from above.</p>}
+    {reason && <p className="text-xs text-warning">{reason}</p>}
+    {list.map((d, i) => <div key={i} className="space-y-3 rounded-lg bg-surface-2 p-3">
+      <div className="flex items-center gap-2"><input className="input py-1 text-sm" aria-label="Disk name" value={d.name} onChange={(e) => update(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') || 'motor' })} />
+        <button className="text-muted hover:text-danger" aria-label="Remove disk" onClick={() => set({ actuator_disks: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button></div>
+      <VectorField label="Centre · m" value={d.center} onChange={(center) => update(i, { center })} />
+      <VectorField label="Thrust direction (on the vehicle)" value={d.axis} onChange={(axis) => update(i, { axis })} />
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField label="Diameter · m" value={d.diameter_m} min={0.001} onChange={(diameter_m) => update(i, { diameter_m })} />
+        <NumberField label="Thrust · N" value={d.thrust_n} min={0} onChange={(thrust_n) => update(i, { thrust_n })} />
+      </div>
+    </div>)}
+    {list.length > 0 && <p className="hint">Total thrust {significant(total, 3)} N. Uniform loading without swirl; a forward-flight trim (Launch → batch) finds the attitude and thrusts that hold the weight.</p>}
   </ElementCard>;
 }
 
