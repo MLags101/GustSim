@@ -62,9 +62,12 @@ def place_ground(spec, bounds, ride_height, length=None):
 
 
 def compressible_setup(spec, request):
-    """Free stream of a compressible preset: ISA altitude or (p, T); speed from the Mach number."""
-    if request.kind != 'aerodynamics':
-        raise ValueError('Compressible flow is available for external objects (aerodynamics) only')
+    """Free stream of a compressible preset: ISA altitude or (p, T); speed from the Mach number
+    (for a rotor, the axial inflow Mach number; the blade tips add their own speed)."""
+    if request.kind == 'pipe':
+        raise ValueError('Compressible flow is available for external objects and rotors, not internal flow')
+    if request.kind == 'propeller' and request.regime != 'transonic':
+        raise ValueError('A rotor runs in the transonic regime only')
     if request.fluid != 'air':
         raise ValueError('Compressible flow is for air')
     atmosphere = {'altitude_m': request.altitude_m} if request.altitude_m is not None else {

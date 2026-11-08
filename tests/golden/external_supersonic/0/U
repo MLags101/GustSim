@@ -16,5 +16,5 @@ front { type zeroGradient; }
 back { type zeroGradient; }
 ground { type zeroGradient; }
 top { type zeroGradient; }
-primitive_0 { type noSlip; }
+primitive_0 { type fixedValue; value uniform (0 0 0); }
 }

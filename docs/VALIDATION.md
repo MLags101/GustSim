@@ -342,3 +342,13 @@ The Cd values come from short, coarse, laminar smoke runs that did not reach a s
 - **Gates:** none of the compressible gates (`oblique_shock_wedge`, `conical_shock_cone`, `low_mach_consistency`, `prandtl_glauert_trend`, `rae2822`) has been executed. The evaluators are unit-tested and the gate cases still need to be built and run.
 - **Turbulent runs:** no compressible run has used k–ω SST, and the plausibility guard (`peakVelocity`) has not been seen to trip on a real run.
 - **Phase 1 regression:** of the incompressible smoke matrix, only `smoke_linux.py --v2 --turbulent --processes 2` was rerun after the v2 controlDict change. It completed with the results package. `fieldMinMax` with `mode magnitude; location no;` writes `# Time min(U) max(U)` on v2606, which the guard reads. The other incompressible smoke flags were not rerun.
+
+### Phase 3: compressible MRF rotor (2026-11-08)
+
+`smoke_linux.py --compressible-rotor --processes 6`: a laminar sphere of radius 0.1 m spun at 14,600 rpm (tip about Mach 0.45) in a Mach 0.15 axial inflow at sea-level ISA. The run completed with `termination: iteration_limit`, rotor thrust and torque reported, and the results package with the compressible fields. A sphere is not a propeller; the −37 N "thrust" is its axial drag. This is an execution check only.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `FOAM FATAL IO ERROR: Entry 'div(phiMRF,p)' not found` | With MRF and `transonic yes`, rhoSimpleFoam also convects pressure with the MRF-relative flux | Added `div(phiMRF,p) Gauss upwind` to the transonic schemes |
+
+The `compressible_rotor_consistency` gate (rhoSimpleFoam MRF within 3 % of simpleFoam MRF at low tip Mach) has an evaluator and has not been run.

@@ -86,7 +86,9 @@ def field_entries(spec, boundary):
     if kind == 'symmetry':
         return dict.fromkeys(('U', 'p', 'T', 'alphat'), 'type symmetryPlane;')
     if kind in WALLS:
-        wall_u = 'type slip;' if c.inviscid else 'type noSlip;'
+        # fixedValue, as in GustSim's incompressible MRF cases: MRF imposes the rotating-wall
+        # velocity on fixed-value walls inside its zone.
+        wall_u = 'type slip;' if c.inviscid else 'type fixedValue; value uniform (0 0 0);'
         return {'U': wall_u, 'p': zero, 'T': zero,
                 'alphat': f'type compressible::alphatWallFunction; Prt {c.prandtl_turbulent!r}; value uniform 0;'}
     if kind == 'slip':
@@ -118,7 +120,7 @@ def schemes(spec):
     return ('ddtSchemes { default steadyState; }\ngradSchemes { default cellLimited Gauss linear 1; }\n'
             'divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div(phi,h) bounded Gauss upwind; '
             'div(phi,e) bounded Gauss upwind; div(phi,K) bounded Gauss upwind; div(phi,Ekp) bounded Gauss upwind; '
-            'div(phi,k) bounded Gauss upwind; div(phi,omega) bounded Gauss upwind; div(phid,p) Gauss upwind; '
+            'div(phi,k) bounded Gauss upwind; div(phi,omega) bounded Gauss upwind; div(phid,p) Gauss upwind; div(phiMRF,p) Gauss upwind; '
             'div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; }\n'
             'laplacianSchemes { default Gauss linear limited 0.5; }\ninterpolationSchemes { default linear; }\n'
             'snGradSchemes { default limited 0.5; }\nwallDist { method meshWave; }')

@@ -21,7 +21,10 @@ export interface Intent {
 }
 export type Regime = 'incompressible' | 'transonic' | 'supersonic';
 export const compressible = (intent: Intent | undefined) =>
-  !!intent && intent.kind === 'aerodynamics' && intent.fluid === 'air' && !!intent.regime && intent.regime !== 'incompressible';
+  !!intent && (intent.kind === 'aerodynamics' || (intent.kind === 'propeller' && intent.regime === 'transonic'))
+  && intent.fluid === 'air' && !!intent.regime && intent.regime !== 'incompressible';
+/** Default free-stream Mach: a flight Mach for an object, a small axial inflow for a rotor. */
+export const defaultMach = (intent: Intent) => intent.kind === 'propeller' ? 0.1 : intent.regime === 'supersonic' ? 2 : 0.8;
 export interface WheelElement { name: string; patches: string[]; center: Vec3; axis: Vec3; radius: number; rotating: boolean }
 export interface PorousElement { name: string; center: Vec3; axis: Vec3; up: Vec3; width_m: number; height_m: number; thickness_m: number; curve: [[number, number], [number, number]]; transverse_factor?: number }
 export interface OpeningElement { patch: string; kind: 'inflow_velocity' | 'inflow_flow_rate' | 'total_pressure' | 'outflow_flow_rate' | 'outflow_pressure'; value: number }
@@ -90,7 +93,7 @@ function presetRequest(geometryId: string, intent: Intent) {
     patches: intent.patches, origin: intent.origin, axis: intent.axis, rpm: intent.rpm, tier: intent.tier === 'custom' ? 'custom' : intent.tier,
     fluid: intent.fluid === 'multiphase' ? 'air' : intent.fluid,
     ground: intent.kind === 'aerodynamics' ? intent.ground || 'none' : 'none', ride_height_m: intent.ride_height_m || 0,
-    ...(compressible(intent) ? { regime: intent.regime, mach: intent.mach ?? (intent.regime === 'supersonic' ? 2 : 0.8),
+    ...(compressible(intent) ? { regime: intent.regime, mach: intent.mach ?? defaultMach(intent),
       ...(intent.atmosphere === 'custom' ? { pressure_pa: intent.pressure_pa ?? 101325, temperature_k: intent.temperature_k ?? 288.15 }
         : { altitude_m: intent.altitude_m ?? 0 }) } : {}) };
 }

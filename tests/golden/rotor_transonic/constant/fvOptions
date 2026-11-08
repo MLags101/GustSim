@@ -1,0 +1,9 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class dictionary;
+ object fvOptions;
+}
+limitT { type limitTemperature; active yes; selectionMode all; min 86.445; max 864.45; }

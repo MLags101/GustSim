@@ -92,7 +92,7 @@ def test_transonic_case_dictionaries(tmp_path):
     assert 'dimensions [1 -1 -2 0 0 0 0]' in p and 'internalField uniform 101325' in p and 'freestreamPressure' in p
     t = (case/'0/T').read_text()
     assert 'inletOutlet' in t and 'internalField uniform 288.15' in t
-    assert 'freestreamVelocity' in (case/'0/U').read_text() and 'noSlip' in (case/'0/U').read_text()
+    assert 'freestreamVelocity' in (case/'0/U').read_text() and 'value uniform (0 0 0);' in (case/'0/U').read_text()
     assert 'compressible::alphatWallFunction' in (case/'0/alphat').read_text()
     solution = (case/'system/fvSolution').read_text()
     assert 'transonic yes' in solution and 'pMinFactor 0.1' in solution and 'rho 0.05' in solution
@@ -227,3 +227,34 @@ def test_mesh_identity_follows_the_supersonic_mach_number():
     quicker = transonic.model_copy(deep=True)
     quicker.flow.speed *= 1.1
     assert workflow.mesh_identity(transonic) == workflow.mesh_identity(quicker)
+
+
+def test_transonic_rotor_compiles_mrf_with_rhosimplefoam(tmp_path):
+    created = body()
+    request = PresetRequest(geometry_id=created['id'], kind='propeller', patches=patches(created), rpm=-20000,
+                            regime='transonic', mach=0.3, altitude_m=0)
+    spec = SimulationSpec.model_validate(presets.generate(request)['spec'])
+    spec.use_case.confirmed = True
+    report = validation.validate(spec)
+    assert report['valid'], report['errors']
+    assert 'compressible_mrf' in report['experimental_features']
+    assert any('Blade-tip Mach' in w for w in report['warnings'])
+    # Inflow 0.3 a plus a 0.1 m tip at 20 000 rpm (209 m/s) gives a tip Mach near 0.92.
+    assert report['estimated_mach'] == pytest.approx(0.3 + 2*math.pi*20000/60*spec.rotation.blade_radius/spec.fluid.speed_of_sound, rel=1e-6)
+    case = foam.compile_case(spec, tmp_path)
+    assert (case/'constant/MRFProperties').is_file()
+    assert 'application rhoSimpleFoam;' in (case/'system/controlDict').read_text()
+    hover = spec.model_copy(deep=True)
+    hover.flow.speed = 0
+    assert any('small axial inflow' in e for e in validation.validate(hover)['errors'])
+    with pytest.raises(ValueError, match='transonic regime only'):
+        presets.generate(PresetRequest(geometry_id=created['id'], kind='propeller', patches=patches(created), rpm=-3000,
+                                       regime='supersonic', mach=1.5))
+
+
+def test_rotor_consistency_gate():
+    from gustsim import benchmarks
+    result = benchmarks.evaluate({'benchmark': 'compressible_rotor_consistency',
+                                  'incompressible': {'thrust_n': 10.0, 'torque_nm': 0.2},
+                                  'compressible': {'thrust_n': 10.2, 'torque_nm': 0.21}})
+    assert not result['passed'] and result['normalized_errors']['thrust_n'] == pytest.approx(0.02)

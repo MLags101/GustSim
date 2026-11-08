@@ -15,7 +15,7 @@ import { DesignEditor, OpeningsEditor, RadiatorsEditor, RotorsEditor, WheelsEdit
 import { BatchDialog } from '../batches/BatchDialog';
 import { RotorCard } from './RotorCard';
 import { useAgentBridge } from '../../agent/BrowserTools';
-import { compressible as isCompressible, useSetup, type Regime, type SetupState, type Tier } from './useSetup';
+import { compressible as isCompressible, defaultMach, useSetup, type Regime, type SetupState, type Tier } from './useSetup';
 
 function Step({ n, id, title, description, children, aside }: { n: number; id: string; title: string; description?: string; children: ReactNode; aside?: ReactNode }) {
   return <section id={id} className="card scroll-mt-3" data-tour={`setup-${id}`}>
@@ -158,7 +158,7 @@ function TypeSection({ s }: { s: SetupState }) {
         </div>}
         <Field label="Turbulence"><Segmented label="Turbulence" value={intent.turbulence} onChange={(turbulence) => s.setIntent({ turbulence })} options={[
           { value: 'kOmegaSST', label: 'k–ω SST' }, { value: 'laminar', label: 'Laminar' }]} /></Field>
-        {intent.kind === 'aerodynamics' && intent.fluid === 'air' && <RegimeFields s={s} />}
+        {(intent.kind === 'aerodynamics' || intent.kind === 'propeller') && intent.fluid === 'air' && <RegimeFields s={s} />}
       </div>
       <p className="hint">Steady RANS (k–ω SST, fully turbulent, wall functions) predicts time-averaged loads. Compressible air is an experimental regime for objects in air; transition and cavitation are outside this solver template.</p>
     </div>
@@ -177,8 +177,9 @@ function RegimeFields({ s }: { s: SetupState }) {
   const atmosphere = intent.atmosphere || 'isa';
   return <div className="space-y-3 sm:col-span-2">
     <Field label={<span className="flex items-center gap-2">Compressibility {regime !== 'incompressible' && <ExperimentalBadge />}</span>} hint={REGIME_HINT[regime]}>
-      <Segmented label="Compressibility" value={regime} onChange={(next) => s.setIntent({ regime: next, mach: intent.mach ?? (next === 'supersonic' ? 2 : 0.8), ground: next === 'incompressible' ? intent.ground : 'none' })} options={[
-        { value: 'incompressible', label: 'Incompressible' }, { value: 'transonic', label: 'Transonic' }, { value: 'supersonic', label: 'Supersonic' }]} />
+      <Segmented label="Compressibility" value={regime} onChange={(next) => s.setIntent({ regime: next, mach: intent.mach ?? defaultMach({ ...intent, regime: next }), ground: next === 'incompressible' ? intent.ground : 'none' })} options={[
+        { value: 'incompressible', label: 'Incompressible' }, { value: 'transonic', label: 'Transonic' },
+        { value: 'supersonic', label: 'Supersonic', disabled: intent.kind === 'propeller', title: intent.kind === 'propeller' ? 'Rotors run in the transonic regime only.' : undefined }]} />
     </Field>
     {regime !== 'incompressible' && <div className="grid gap-3 sm:grid-cols-3">
       <Field label="Free stream"><Segmented label="Free stream" value={atmosphere} onChange={(next) => s.setIntent({ atmosphere: next })} options={[
@@ -200,7 +201,7 @@ function FlowSection({ s }: { s: SetupState }) {
   return <Step n={3} id="incident-flow" title={intent.kind === 'pipe' ? 'Flow through the model' : intent.kind === 'propeller' ? 'Rotor and inflow' : 'Speed and direction'}>
     {intent.kind === 'aerodynamics' && <>
       {isCompressible(intent)
-        ? <NumberField label="Flight Mach number" value={intent.mach ?? (intent.regime === 'supersonic' ? 2 : 0.8)} min={0.05} max={6} step={0.05}
+        ? <NumberField label="Flight Mach number" value={intent.mach ?? defaultMach(intent)} min={0.05} max={6} step={0.05}
             onChange={(mach) => s.setIntent({ mach })}
             hint={(s.spec as any)?.flow?.speed ? `${significant((s.spec as any).flow.speed, 4)} m/s at a speed of sound of ${significant((s.spec as any).fluid.speed_of_sound, 4)} m/s.` : undefined} />
         : <QuantityField label="Travel speed" quantity="speed" value={intent.speed} min={0} onChange={(speed) => s.setIntent({ speed })} />}
@@ -213,8 +214,11 @@ function FlowSection({ s }: { s: SetupState }) {
     </>}
     {intent.kind === 'propeller' && <>
       <RotorCard s={s} />
-      <QuantityField label="Axial inflow (0 = still fluid, e.g. a hovering drone)" quantity="speed" value={intent.speed} min={0} onChange={(speed) => s.setIntent({ speed })}
-        hint="Air coming towards the rotor along its axis, e.g. the flight speed of a propeller aircraft." />
+      {isCompressible(intent)
+        ? <NumberField label="Axial inflow Mach number" value={intent.mach ?? defaultMach(intent)} min={0.01} max={1} step={0.01} onChange={(mach) => s.setIntent({ mach })}
+            hint="Compressible rotors need some inflow (no hover). The blade tips add their own speed; the review shows the tip Mach." />
+        : <QuantityField label="Axial inflow (0 = still fluid, e.g. a hovering drone)" quantity="speed" value={intent.speed} min={0} onChange={(speed) => s.setIntent({ speed })}
+            hint="Air coming towards the rotor along its axis, e.g. the flight speed of a propeller aircraft." />}
     </>}
     {intent.kind === 'pipe' && <>
       <div className="grid gap-3 sm:grid-cols-2">

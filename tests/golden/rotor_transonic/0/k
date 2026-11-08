@@ -1,0 +1,20 @@
+/* GustSim · OpenCFD OpenFOAM v2606 */
+FoamFile
+{
+ version 2.0;
+ format ascii;
+ class volScalarField;
+ object k;
+}
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 1.5632999768704496;
+boundaryField
+{
+inlet { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+outlet { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+front { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+back { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+ground { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+top { type inletOutlet; inletValue uniform 1.5632999768704496; value uniform 1.5632999768704496; }
+primitive_0 { type kqRWallFunction; value uniform 1.5632999768704496; }
+}

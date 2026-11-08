@@ -19,7 +19,7 @@ GustSim exposes its HTTP API as MCP tools. A coding agent or an AI design agent 
 
 `gustsim_status` lists each capability's maturity and benchmark gates.
 
-**Not supported:** compressible flow with rotors or inside passages, hypersonic, cavitating, transition and 6-DoF predictions.
+**Not supported:** supersonic or hovering compressible rotors, compressible flow inside passages, hypersonic, cavitating, transition and 6-DoF predictions.
 
 ## 1. Start the service
 
@@ -138,7 +138,7 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 - Call `gustsim_preset` with `regime: transonic` (Mach 0.3–1.2) or `regime: supersonic` (Mach 1.05 and above), and `mach` plus `altitude_m` (ISA 1976) or `pressure_pa` and `temperature_k`. The preset derives the free-stream density, viscosity and speed of sound from that one state, and a supersonic preset sizes a compact domain with refinement along the Mach cone.
 - Compressible pressure is absolute; `pressure_pa` in results is gauge against the free stream, and Cp is against ½ρ∞U∞².
 - `gustsim_results` adds the free-stream Mach number and state to `forces.reference`. The results package adds Mach, temperature, density, total-pressure ratio and schlieren fields, and shock surfaces (density rise of 6, 12 and 25 %, and the sonic surface).
-- Supersonic runs march in time for `compressible.flow_throughs` and have no early stop. Rotors, ground planes and internal passages do not combine with compressible flow yet.
+- Supersonic runs march in time for `compressible.flow_throughs` and have no early stop. One rotor can run transonic: give `kind: propeller`, `regime: transonic`, the axial inflow as `mach` (no hover), and read the tip Mach in the review. Ground planes and internal passages do not combine with compressible flow yet.
 
 ## 6. Evidence and conventions
 

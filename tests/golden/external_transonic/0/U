@@ -16,5 +16,5 @@ front { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.3
 back { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
 ground { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
 top { type freestreamVelocity; freestreamValue uniform (-272.235190421 -0 -3.33391954564e-14); value uniform (-272.235190421 -0 -3.33391954564e-14); }
-primitive_0 { type noSlip; }
+primitive_0 { type fixedValue; value uniform (0 0 0); }
 }

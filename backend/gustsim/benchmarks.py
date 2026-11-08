@@ -171,6 +171,10 @@ def evaluate(data):
         # The compressible solver at low Mach (constant transport) against simpleFoam on one mesh.
         for metric,value in data['incompressible'].items():
             check(metric,normalized_error([data['compressible'][metric]],[value]),.02)
+    elif kind=='compressible_rotor_consistency':
+        # The same rotor at low tip Mach: rhoSimpleFoam MRF against simpleFoam MRF on one mesh.
+        for metric in ('thrust_n','torque_nm'):
+            check(metric,normalized_error([data['compressible'][metric]],[data['incompressible'][metric]]),.03)
     elif kind=='prandtl_glauert_trend':
         # Subsonic thin-aerofoil scaling Cl(M) = Cl(M0) sqrt(1 - M0²) / sqrt(1 - M²) below the critical Mach.
         points=sorted(data['points'],key=lambda p:p['mach'])

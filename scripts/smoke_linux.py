@@ -39,8 +39,10 @@ parser.add_argument('--adjoint',action='store_true',help='v2: adjoint design-adv
 parser.add_argument('--morph',action='store_true',help='v2: one design box and a short shape morph; implies --adjoint')
 parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
 parser.add_argument('--compile-only',action='store_true',help='Validate and write the case without OpenFOAM (any OS)')
+parser.add_argument('--compressible-rotor',action='store_true',help='v2: transonic MRF rotor (the sphere spun to a tip Mach near 0.6 at inflow Mach 0.15), experimental')
 args=parser.parse_args()
 if args.compressible and args.mode!='external':raise SystemExit('--compressible needs --mode external')
+if args.compressible_rotor:args.compressible='transonic'
 if args.wheels or args.onground:
     if args.mode!='external':raise SystemExit('--onground and --wheels need --mode external')
 if args.multi_mrf:args.mode='rotor'
@@ -100,8 +102,13 @@ if args.onground or args.wheels:
     s=SimulationSpec.model_validate(presets.generate(request)['spec']);s.use_case.confirmed=True;s.use_case.references_confirmed=True
 elif args.compressible:
     # The preset derives the free stream (sea-level ISA) and, for supersonic, the compact domain.
-    request=PresetRequest(geometry_id=g['id'],kind='aerodynamics',patches=patches,regime=args.compressible,
-                          mach=.8 if args.compressible=='transonic' else 2.0,altitude_m=0,turbulence='laminar',tier='basic')
+    if args.compressible_rotor:
+        # Tip speed 0.45 a (about 153 m/s at r = 0.1 m) on top of a 0.15 a inflow.
+        request=PresetRequest(geometry_id=g['id'],kind='propeller',patches=patches,regime='transonic',mach=.15,altitude_m=0,
+                              turbulence='laminar',rpm=-14600,axis=(1,0,0),origin=(0,0,0))
+    else:
+        request=PresetRequest(geometry_id=g['id'],kind='aerodynamics',patches=patches,regime=args.compressible,
+                              mach=.8 if args.compressible=='transonic' else 2.0,altitude_m=0,turbulence='laminar',tier='basic')
     s=SimulationSpec.model_validate(presets.generate(request)['spec']);s.use_case.confirmed=True;s.use_case.references_confirmed=True
 else:
     s=validation.defaults(g['id'])

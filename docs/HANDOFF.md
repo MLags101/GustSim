@@ -382,7 +382,7 @@ The plan to inherit features from Slipstream (`OwenTWebb/slipstream`, MIT; see `
   - The flow view has Ma, T, ρ, p0/p0∞ and schlieren fields, a Shocks mode, and `mach` and `schlieren` colour maps.
   - The MCP agent supports `regime`, `mach`, `altitude_m`, `pressure_pa` and `temperature_k`.
 - **Gates.** `benchmarks.py` adds θ-β-M, Taylor–Maccoll, a shock-angle measurement, and evaluator kinds for the five new gates. **None of those gates has been run.**
-- **Not combined yet.** Compressible flow with rotors (phase 3), ground or wheels, porous media, openings, transient, adjoint, AMR or internal flow. Supersonic early stopping is also not available.
+- **Not combined yet.** Ground or wheels, porous media, openings, transient, adjoint, AMR or internal flow. Supersonic early stopping is also not available.
 
 **Remaining phases:**
 - 3: compressible MRF rotors.
@@ -391,3 +391,10 @@ The plan to inherit features from Slipstream (`OwenTWebb/slipstream`, MIT; see `
 - 6: actuator disks, motor detection and trim.
 
 The plan is in the session plan file.
+
+**Phase 3: compressible MRF rotor (experimental, done)**
+- One MRF rotor runs in the transonic regime under the `compressible_mrf` capability. rhoSimpleFoam reads the same `MRFProperties`; the wall velocity is fixedValue so that MRF imposes rotation.
+- The preset accepts `kind: propeller` with `regime: transonic`, where `mach` is the axial inflow. A compressible rotor needs some inflow: `freestreamPressure` is undefined at rest on v2606.
+- Validation reports the blade-tip Mach. Supersonic rotors and more than one rotating region are rejected.
+- The `div(phiMRF,p)` scheme was added after the pinned-image smoke failed without it.
+- Added the golden `rotor_transonic`, the smoke flag `--compressible-rotor`, the gate `compressible_rotor_consistency` (not run), and the setup controls.

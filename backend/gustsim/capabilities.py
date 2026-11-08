@@ -35,6 +35,8 @@ CAPABILITIES = {
                                'gates': ['low_mach_consistency', 'prandtl_glauert_trend', 'rae2822'], 'probe': ['rhoSimpleFoam']},
     'compressible_supersonic': {'label': 'Supersonic compressible flow (rhoCentralFoam)', 'maturity': 'experimental',
                                 'gates': ['oblique_shock_wedge', 'conical_shock_cone'], 'probe': ['rhoCentralFoam']},
+    'compressible_mrf': {'label': 'Compressible MRF rotor (rhoSimpleFoam)', 'maturity': 'experimental',
+                         'gates': ['compressible_rotor_consistency'], 'probe': ['rhoSimpleFoam', 'topoSet']},
     'noise_proxy': {'label': 'Noise clouds (Proudman estimate)', 'kind': 'output', 'maturity': 'qualitative', 'gates': [], 'probe': ['simpleFoam']},
     'video': {'label': 'Animation video export', 'kind': 'output', 'maturity': 'core', 'gates': [], 'probe': ['ffmpeg']},
 }
@@ -73,7 +75,9 @@ def capabilities_used(spec):
     environment = getattr(spec, 'environment', None)
     zones = len(elements.rotating_zones) if elements else 0
     total = int(spec.rotation.enabled) + zones
-    if total:
+    if total and compressible is not None:
+        used.append('compressible_mrf')
+    elif total:
         used.append('mrf_single' if total == 1 else 'mrf_multi')
     if elements:
         if elements.wheels or (environment and environment.ground != 'none'):

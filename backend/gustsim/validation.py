@@ -342,22 +342,29 @@ def validate_compressible(spec, max_speed, errors, warnings):
     c = spec.compressible
     mach = spec.mach()
     peak = max_speed/spec.fluid.speed_of_sound
-    if spec.mode != "external":
-        errors.append("Compressible flow is available for external bodies only")
+    rotors = spec.rotating_zones()
+    if spec.mode == "internal":
+        errors.append("Compressible flow is available for external bodies and rotors, not internal passages")
     if spec.flow.speed <= 0:
-        errors.append("A compressible simulation needs a free-stream speed")
+        # The free-stream far field (freestreamPressure) is undefined at rest on v2606.
+        errors.append("A compressible simulation needs a free-stream speed; give a rotor a small axial inflow instead of hover")
     if c.regime == "transonic":
         if peak >= TRANSONIC_MAX_MACH:
             errors.append(f"Mach {peak:.3g} is beyond the transonic regime (below {TRANSONIC_MAX_MACH:g}); use the supersonic regime")
         elif mach > 0.95:
             warnings.append(f"Free-stream Mach {mach:.3g} is near 1: rhoSimpleFoam converges slowly here and the shock position is mesh-sensitive")
-        if mach < 0.3:
-            warnings.append(f"Free-stream Mach {mach:.3g} is below 0.3; the incompressible solver is cheaper and gives the same loads")
+        if peak < 0.3:
+            warnings.append(f"Mach {peak:.3g} is below 0.3; the incompressible solver is cheaper and gives the same loads")
     elif mach < SUPERSONIC_MIN_MACH:
         errors.append(f"Supersonic needs Mach {SUPERSONIC_MIN_MACH:g} or more (here {mach:.3g}). At and just below Mach 1 the flow is "
                       "transonic: use the transonic regime")
-    if spec.rotation.enabled or spec.elements.rotating_zones:
-        errors.append("Compressible flow with a rotating region is not available yet; rotors stay incompressible below Mach 0.3")
+    if rotors:
+        # One MRF rotor in the transonic regime (rhoSimpleFoam reads the same MRFProperties).
+        if c.regime != "transonic":
+            errors.append("A rotor runs in the transonic regime only; supersonic rotors are not supported")
+        if len(rotors) > 1:
+            errors.append("Compressible flow supports one rotating region")
+        warnings.append(f"Blade-tip Mach {peak:.3g} (inflow plus tip speed): the rotor loads are steady MRF values at one blade position")
     unsupported = [label for used, label in (
         (spec.environment.ground != "none" or spec.elements.wheels, "a ground plane or wheels"),
         (bool(spec.elements.porous), "porous radiators"), (bool(spec.elements.openings), "openings"),

@@ -68,6 +68,13 @@ def external_supersonic():
                                           regime='supersonic', mach=2.0, altitude_m=10000))['spec']
 
 
+def rotor_transonic():
+    g = geometry.add_primitive(Primitive(shape='sphere', radius=.1))
+    names = [p['name'] for p in g['patches']]
+    return presets.generate(PresetRequest(geometry_id=g['id'], kind='propeller', patches=names, rpm=-3000,
+                                          regime='transonic', mach=0.3, altitude_m=0))['spec']
+
+
 def as_v1(build):
     def v1():
         data = build()
@@ -80,7 +87,7 @@ def as_v1(build):
 CASES = {'external_sst': as_v1(external_sst), 'internal_laminar': as_v1(internal_laminar),
          'rotor_mrf': as_v1(rotor_mrf), 'static_rotor': as_v1(static_rotor),
          'external_v2_regular': external_v2_regular, 'rotor_v2': rotor_mrf, 'internal_v2': internal_laminar,
-         'external_transonic': external_transonic, 'external_supersonic': external_supersonic}
+         'external_transonic': external_transonic, 'external_supersonic': external_supersonic, 'rotor_transonic': rotor_transonic}
 
 
 def compiled_files(root):

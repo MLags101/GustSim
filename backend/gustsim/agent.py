@@ -26,12 +26,13 @@ PHYSICS = {
     "core": "Steady, incompressible, single-phase air or water, laminar or k-omega SST, with at most one MRF rotating region, "
             "and force-based early stopping.",
     "experimental": ["compressible air on external bodies: transonic rhoSimpleFoam (Mach 0.3-1.2) and supersonic rhoCentralFoam (Mach 1.05+)",
+                     "one transonic MRF rotor in compressible air (rhoSimpleFoam), with some axial inflow",
                      "multiple MRF zones", "ground plane with rotating wheels", "porous radiators", "openings",
                      "transient pimpleFoam", "sliding-mesh AMI for one transient rotor", "adjoint design advice and shape morphing",
                      "calm-water interFoam", "adaptive mesh refinement"],
     "experimental_rule": "An experimental capability raises the experimental_physics review finding. It needs acknowledge_warnings, "
                          "and every artifact of that run is labelled physics_maturity experimental.",
-    "not_supported": ["compressible flow with rotors or internal passages", "hypersonic", "cavitation", "transition", "6-DoF motion"],
+    "not_supported": ["supersonic or hovering compressible rotors, compressible internal passages", "hypersonic", "cavitation", "transition", "6-DoF motion"],
     "qualitative": "Noise clouds are a Proudman estimate. Insights are rule-based heuristics and never change any status.",
     "experimental_validation": "pending",
     "evidence_states": ["geometry readiness", "execution", "numerical quality", "experimental validation"],
@@ -47,7 +48,7 @@ INSTRUCTIONS = (
     "Use gustsim_batch for speed, angle, RPM or design-variant sweeps and gustsim_compare to rank designs. "
     "A finished run keeps execution, numerical quality, and experimental validation separate. "
     "Experimental validation is pending: a completed job is not a measurement, so quote loads with their status. "
-    "Compressible flow with rotors, hypersonic, cavitation, transition and 6-DoF predictions are not supported. "
+    "Supersonic rotors, compressible internal flow, hypersonic, cavitation, transition and 6-DoF predictions are not supported. "
     "Retries create a new run. The service is local; start it with docker compose up."
 )
 
@@ -96,7 +97,7 @@ TOOLS = [
         "patches": {"type": "array", "items": {"type": "string"}, "minItems": 1},
         "rpm": {"type": "number"},
     }, ("geometry_id", "patches")),
-    _tool("gustsim_preset", "Build a typed pipe, external-object, or rotor setup. Does not mesh or solve. The spec comes back with use_case.confirmed false: read the review notes, the report, and layer_plan, then set use_case.confirmed to true only when the dimensions, fluid point, and directions are acceptable. direction is the travel direction of the object through still fluid. tier basic, regular or advanced picks a resolved mesh and solver budget. A ground other than none is experimental. regime transonic (Mach 0.3-1.2, rhoSimpleFoam) or supersonic (Mach 1.05+, time-marching rhoCentralFoam) makes an aerodynamics setup compressible (experimental, air only, no rotors): give mach (or speed) and altitude_m (ISA) or pressure_pa and temperature_k.", {
+    _tool("gustsim_preset", "Build a typed pipe, external-object, or rotor setup. Does not mesh or solve. The spec comes back with use_case.confirmed false: read the review notes, the report, and layer_plan, then set use_case.confirmed to true only when the dimensions, fluid point, and directions are acceptable. direction is the travel direction of the object through still fluid. tier basic, regular or advanced picks a resolved mesh and solver budget. A ground other than none is experimental. regime transonic (Mach 0.3-1.2, rhoSimpleFoam) or supersonic (Mach 1.05+, time-marching rhoCentralFoam) makes an aerodynamics setup compressible (experimental, air only); a propeller can be transonic with some axial inflow: give mach (or speed) and altitude_m (ISA) or pressure_pa and temperature_k.", {
         "geometry_id": {"type": "string"},
         "kind": {"type": "string", "enum": ["pipe", "aerodynamics", "propeller"]},
         "fluid": {"type": "string", "enum": ["air", "water"]},
