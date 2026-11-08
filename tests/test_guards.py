@@ -90,6 +90,10 @@ def test_known_failures_become_advice(tmp_path):
     codes = [item['code'] for item in failures.advise(tmp_path, 'solve failed')]
     assert codes == ['mesh_point_outside', 'floating_point']
     assert failures.advise(tmp_path/'nothing', 'unrelated') == []
+    quiet = tmp_path/'quiet'
+    (quiet/'logs').mkdir(parents=True)
+    (quiet/'logs/solve.log').write_text('sigFpe : Enabling floating point exception trapping (FOAM_SIGFPE).\nTime = 1\n')
+    assert failures.advise(quiet, 'solve exceeded the configured time limit') == []
     assert failures.advise(tmp_path/'nothing', 'solve failed: implausible flow at iteration 300')[0]['code'] == 'implausible_flow'
 
 

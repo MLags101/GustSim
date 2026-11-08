@@ -12,8 +12,8 @@ SIGNATURES = [
     ('negative_temperature', r'Negative initial temperature|Maximum number of iterations exceeded',
      'The temperature went negative: the compressible solve diverged near a sharp tip or a coarse shock. '
      'Round or refine the tip, coarsen the surface mesh there, or lower the Courant limit.'),
-    ('floating_point', r'Floating point exception|sigFpe',
-     'The solver diverged (floating-point exception). Use robust numerics with potential-flow initialisation, '
+    ('floating_point', r'Floating point exception|sigFpe::sigHandler',  # every log header names sigFpe; only the handler means a trap
+     'The solver diverged (floating-point exception trapped). Use robust numerics with potential-flow initialisation, '
      'or improve the mesh quality around the reported region.'),
     ('mpi_slots', r'not enough slots available|There are not enough slots',
      'MPI refused to start that many processes. Lower solver.processes to the cores available to the worker (GUSTSIM_CPUS).'),
