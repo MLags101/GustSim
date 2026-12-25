@@ -66,11 +66,24 @@ def residual_row(columns, values, line):
     return row
 
 
+def solve_tables(case):
+    """The steady solve's own tables while design advice runs (worker._design_advice), else None."""
+    path = Path(case)/'results'/'solve_tables.json'
+    try:
+        return set(json.loads(path.read_text(encoding='utf-8'))['tables']) if path.is_file() else None
+    except (ValueError, KeyError, OSError):
+        return None
+
+
 def segments(case, pattern):
     """Every restart segment of a function-object table (postProcessing/<name>/<start>/file),
-    oldest first: a transient run continues the steady run in a new start directory."""
+    oldest first: a transient run continues the steady run in a new start directory. The adjoint's
+    primal iterations are not part of the solve and are left out."""
     files = sorted(Path(case).glob(pattern), key=lambda p: float(p.parent.name) if p.parent.name.replace('.', '', 1).isdigit() else 0)
+    own = solve_tables(case)
     for path in files:
+        if own is not None and path.relative_to(case).as_posix() not in own:
+            continue
         tail = Tail(case, path.relative_to(case).as_posix())
         yield path, tail.rows()
 
@@ -126,6 +139,7 @@ class SolveMonitor:
         self.pending_forces, self.pending_residuals = [], []
         self.columns = None
         self.stop_requested = False
+        self.stopped_by_user = False
         # While held (the first-order startup stage of the robust profile) loads are recorded but
         # no stop is requested: the reported solution must come from the final numerics.
         self.hold = False
@@ -142,6 +156,11 @@ class SolveMonitor:
         # rhoCentralFoam rows are simulated seconds; the guard counts time steps instead.
         self.marching = time_marching(spec)
         self.force_steps = self.peak_steps = 0
+
+    def user_stop(self):
+        """The user asked to keep the current solution; the solver is already being stopped."""
+        self.stop_requested = True
+        self.stopped_by_user = True
 
     def restart_detection(self):
         """Start convergence detection afresh (after the robust startup stage)."""
@@ -251,6 +270,8 @@ class SolveMonitor:
         by = None
         if self.guard.verdict:
             by = 'implausible_flow'
+        elif self.stopped_by_user:
+            by = 'user_stopped'
         elif self.stop_requested:
             by = 'runaway_stopped' if self.detector.state == 'runaway' else 'force_convergence'
         summary = self.detector.summary(stop_by=by, final_iteration=final_iteration)

@@ -66,6 +66,10 @@ MIGRATIONS = [
         'CREATE TABLE IF NOT EXISTS calibration(id TEXT PRIMARY KEY, created REAL NOT NULL, kind TEXT NOT NULL, sample TEXT NOT NULL)',
         'CREATE INDEX IF NOT EXISTS idx_calibration_kind ON calibration(kind, created)',
     ]),
+    (7, 'stop-and-keep requests', [
+        # 1 = the user asked the running solve to write its current iteration and go on to results.
+        'ALTER TABLE runs ADD COLUMN finish INTEGER NOT NULL DEFAULT 0',
+    ]),
 ]
 LATEST = MIGRATIONS[-1][0]
 

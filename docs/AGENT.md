@@ -76,7 +76,7 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 | Service | `gustsim_status` |
 | Geometry | `gustsim_import_geometry` (STEP, IGES, STL, OBJ, glTF/GLB), `gustsim_create_primitive`, `gustsim_prepare_geometry`, `gustsim_describe_geometry`, `gustsim_list_geometry`, `gustsim_detect_rotor` |
 | Setup | `gustsim_preset`, `gustsim_validate`, `gustsim_estimate` |
-| Simulations (pipeline) | `gustsim_simulate`, `gustsim_simulation`, `gustsim_continue_simulation`, `gustsim_cancel_simulation`, `gustsim_list_simulations` |
+| Simulations (pipeline) | `gustsim_simulate`, `gustsim_simulation`, `gustsim_continue_simulation`, `gustsim_stop_simulation`, `gustsim_cancel_simulation`, `gustsim_list_simulations` |
 | Results | `gustsim_results`, `gustsim_compare`, `gustsim_export` |
 | Studies | `gustsim_batch`, `gustsim_batch_status` |
 | Low-level attempts | `gustsim_queue_mesh`, `gustsim_review_mesh`, `gustsim_queue_solve`, `gustsim_compile_case`, `gustsim_run`, `gustsim_cancel`, `gustsim_list_runs` |
@@ -172,3 +172,4 @@ Conventions:
 `gustsim_export` writes `case`, `bundle`, `hdf5`, `vtk`, `csv`, `png`, `paraview` or `report`. It only offers artifacts the run actually produced.
 
 `gustsim_cancel` and `gustsim_cancel_simulation` keep what was already written. A retry is a new run.
+`gustsim_stop_simulation` ends a running solve early and still packages its results; the run's termination is `user_stopped`, which fails the solver-termination check, so it is never reported as converged.

@@ -20,6 +20,29 @@ from .models import SimulationSpec
 
 class Cancelled(Exception):pass
 
+class Finished(Exception):
+    """The user asked to stop iterating and keep the current solution (runs.finish)."""
+
+# Iterating stages a user stop applies to. The solvers stop through the case's abort function
+# object (gustsim.stop), writing their current iteration; the adjoint is ended instead, because a
+# part-converged adjoint would leave a misleading sensitivity map.
+STOPPABLE=('solve_startup','solve','transient','sliding','free_surface','adjoint')
+
+def stop_requested_by_user(identifier):
+    return bool(db.run(identifier).get('finish'))
+
+def user_stop(identifier,cwd,stage,monitor=None):
+    """Ask the running solver to write its current iteration and exit normally."""
+    control=cwd/'system'/'controlDict'
+    if not control.is_file() or 'gustsimStop' not in control.read_text(errors='replace'):
+        db.event(identifier,{'stage':stage,'level':'warning','message':'This case has no stop hook (a spec v1 case); the stage runs to its end'})
+        return
+    (cwd/'gustsim.stop').write_text('stop requested by the user\n',encoding='utf-8')
+    (cwd/'results').mkdir(exist_ok=True)
+    (cwd/'results'/'user_stop.json').write_text(json.dumps({'stage':stage,'requested':time.time()}),encoding='utf-8')
+    if monitor is not None and hasattr(monitor,'user_stop'):monitor.user_stop()
+    db.event(identifier,{'stage':stage,'message':'Stopping at your request: the solver writes its current iteration, then the results are packaged'})
+
 # Result fields recorded when an attempt is queued that later result writes must keep.
 CARRIED_RESULT=('changes',)
 
@@ -103,7 +126,12 @@ class LocalExecutor:
                         db.event(identifier,{'stage':stage,'message':'\n'.join(buffer[-60:])});buffer=[];last_flush=now
                     if now-last_heartbeat>2:
                         db.heartbeat(identifier,lane=CURRENT_LANE);last_heartbeat=now
-                        if db.run(identifier)['cancel']:raise Cancelled()
+                        record=db.run(identifier)
+                        if record['cancel']:raise Cancelled()
+                        if record.get('finish') and stage in STOPPABLE and not stop_requested and process.poll() is None:
+                            if stage=='adjoint':raise Finished()
+                            user_stop(identifier,cwd,stage,monitor)
+                            stop_requested=True
                         if now-start>timeout:raise RuntimeError(f'{stage} exceeded the configured time limit')
                         try:
                             parent=psutil.Process(process.pid)
@@ -477,9 +505,13 @@ def solve(identifier,executor,root,spec,timeout):
             finally:
                 if monitor:monitor.hold=False
             if monitor:monitor.restart_detection()
-            foam.write_schemes(spec,root);foam.restart_control(spec,root,end)
-            notes.append({'code':'numerics_profile','status':'info','detail':f'Robust startup: first-order momentum for {first} iterations, then second order'})
-            solver('solve')
+            if stop_requested_by_user(identifier):
+                notes.append({'code':'numerics_profile','status':'info','detail':'Stopped at your request during the first-order startup. '
+                              'The second-order stage was skipped, so these results use first-order momentum.'})
+            else:
+                foam.write_schemes(spec,root);foam.restart_control(spec,root,end)
+                notes.append({'code':'numerics_profile','status':'info','detail':f'Robust startup: first-order momentum for {first} iterations, then second order'})
+                solver('solve')
         else:solver('solve')
     def latest_time():
         folder=root/'processor0' if parallel else root
@@ -491,7 +523,9 @@ def solve(identifier,executor,root,spec,timeout):
             # The fields are kept for inspection, but they are not a solution: fail the attempt.
             # "solve failed" lets an auto-retry restart it with robust numerics as a new attempt.
             raise RuntimeError(f"solve failed: implausible flow at iteration {monitor.implausible['iteration']:g}. {monitor.implausible['detail']}")
-    if v2 and spec.time.mode=='transient' and not sliding and not freesurface:
+    if v2 and spec.time.mode=='transient' and not sliding and not freesurface and stop_requested_by_user(identifier):
+        notes.append({'code':'transient','status':'info','detail':'The transient stage was skipped at your request. These results are the steady solution, not a time average.'})
+    elif v2 and spec.time.mode=='transient' and not sliding and not freesurface:
         # Time-accurate continuation from the steady solution on the same mesh and case.
         from . import transient
         meta=json.loads((root/'geometry.json').read_text())
@@ -511,11 +545,19 @@ def solve(identifier,executor,root,spec,timeout):
 def _design_advice(identifier,executor,root,spec,timeout,notes):
     """Run the adjoint on the finished steady case. A failure is a finding; the steady solution stays."""
     from . import adjoint
+    if stop_requested_by_user(identifier):
+        notes.append({'code':'design_advice','status':'unavailable','detail':'Design advice was skipped because you stopped the run. The steady solution is kept.'})
+        return
     primal=adjoint.latest_time_name(root)
     if primal is None:
         notes.append({'code':'design_advice','status':'unavailable','detail':'Design advice found no solved time directory. The steady solution is unchanged.'})
         return
     parallel=spec.solver.processes>1
+    # The adjoint re-runs primal iterations through the same function objects, which start new
+    # postProcessing segments. Record the steady solve's tables so they alone feed the results.
+    tables=adjoint.solver_tables(root)
+    (root/'results').mkdir(parents=True,exist_ok=True)
+    (root/'results'/'solve_tables.json').write_text(json.dumps({'primal_time':primal,'tables':tables}),encoding='utf-8')
     try:
         adjoint.write_sensitivity(spec,root)
         if parallel:
@@ -539,10 +581,15 @@ def _design_advice(identifier,executor,root,spec,timeout,notes):
                 'This is not an experimental result.'})
     except Cancelled:
         raise
+    except Finished:
+        adjoint.discard_later_times(root,primal)
+        notes.append({'code':'design_advice','status':'unavailable','detail':'Design advice was stopped at your request. The steady solution is kept.'})
+        return
     except Exception as e:
         adjoint.discard_later_times(root,primal)
         notes.append({'code':'design_advice','status':'unavailable','detail':'The steady solution is kept. Design advice did not finish: '+str(e)})
     finally:
+        adjoint.park_tables(root,tables)
         remove_processor_dirs(root)
     if spec.elements.design_boxes:
         try:

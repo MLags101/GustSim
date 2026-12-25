@@ -350,6 +350,17 @@ def continue_after_review(identifier, acknowledge=False):
     return refresh(identifier)
 
 
+def finish(identifier):
+    """Ask the running solve to stop iterating and package its current solution."""
+    running = [r for r in attempts(identifier) if r['kind'] == 'solve' and r['status'] == 'running']
+    if not running:
+        raise ValueError('Only a running solve can be stopped early')
+    for run in running:
+        db.update(run['id'], finish=1)
+        db.event(run['id'], {'stage': run['stage'], 'message': 'Stop requested: the solver writes its current iteration, then the results are packaged'})
+    return refresh(identifier)
+
+
 def cancel(identifier):
     for run in attempts(identifier):
         if run['status'] in ACTIVE:

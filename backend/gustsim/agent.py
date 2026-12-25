@@ -134,6 +134,7 @@ TOOLS = [
         "simulation_id": {"type": "string"}, "acknowledge_warnings": {"type": "boolean"},
     }, ("simulation_id",)),
     _tool("gustsim_cancel_simulation", "Cancel every active attempt of a simulation. Artifacts already written are kept.", {"simulation_id": {"type": "string"}}, ("simulation_id",)),
+    _tool("gustsim_stop_simulation", "Stop a running solve early and keep its current solution: the solver writes its current iteration, later iterating stages (second-order stage, transient, design advice) are skipped, and the results are packaged. Termination is reported as user_stopped, never as converged.", {"simulation_id": {"type": "string"}}, ("simulation_id",)),
     _tool("gustsim_list_simulations", "List simulations, newest first, with headline loads and status blocks.", {
         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         "tag": {"type": "string"}, "status": {"type": "string"}, "query": {"type": "string"}, "archived": {"type": "boolean"},
@@ -726,6 +727,12 @@ class Session:
 
     def gustsim_cancel_simulation(self, simulation_id):
         reply = self.request("POST", f"/api/simulations/{simulation_id}/cancel", json_body={}, timeout=30)
+        if not reply.ok:
+            return _failure(reply)
+        return _simulation_view(reply.body)
+
+    def gustsim_stop_simulation(self, simulation_id):
+        reply = self.request("POST", f"/api/simulations/{simulation_id}/finish", json_body={}, timeout=30)
         if not reply.ok:
             return _failure(reply)
         return _simulation_view(reply.body)

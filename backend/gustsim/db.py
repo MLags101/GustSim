@@ -92,7 +92,7 @@ COMPACT = ("json_remove(result,'$.history','$.residuals','$.rotor_history','$.co
 
 
 def runs(compact=False, kinds=None, simulation_id=None, limit=200, parent_id=None):
-    columns = 'id,created,updated,status,stage,kind,spec,study_id,parent_id,cancel,error,lane,simulation_id,attempt,retry_of,retry_reason,started,finished,configuration_id,' + COMPACT if compact else '*'
+    columns = 'id,created,updated,status,stage,kind,spec,study_id,parent_id,cancel,finish,error,lane,simulation_id,attempt,retry_of,retry_reason,started,finished,configuration_id,' + COMPACT if compact else '*'
     where, params = [], []
     if kinds:
         where.append('kind IN (' + ','.join('?' * len(kinds)) + ')'); params += list(kinds)
@@ -124,7 +124,7 @@ def enqueue(spec, kind="solve", study_id=None, parent_id=None, initial_status="q
 
 
 def update(identifier, **fields):
-    allowed = {"status", "stage", "cancel", "error", "result", "started", "finished"}
+    allowed = {"status", "stage", "cancel", "finish", "error", "result", "started", "finished"}
     if not set(fields) <= allowed:
         raise ValueError("Invalid run update")
     fields["updated"] = time.time()

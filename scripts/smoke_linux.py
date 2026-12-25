@@ -8,6 +8,7 @@ measured element results; passing says the case runs, not that the physics is va
 """
 import json
 import argparse
+import time
 import numpy as np
 from gustsim import db,geometry,validation,config,presets,wheels
 from gustsim.models import (Primitive, Boundary, Rotation, UseCase, Convergence, PresetRequest, SimulationSpec,
@@ -36,6 +37,7 @@ parser.add_argument('--porous-thickness',type=float,default=.04,help='Radiator t
 parser.add_argument('--iterations',type=int,help='Override the 40-iteration smoke budget')
 parser.add_argument('--transient',action='store_true',help='v2: steady start, then pimpleFoam with time averaging and animation frames (external)')
 parser.add_argument('--adjoint',action='store_true',help='v2: adjoint design-advice sensitivity after the steady solve (external, no rotating parts)')
+parser.add_argument('--user-stop',choices=['solve','adjoint'],help='v2: press "Stop and use current results" once that stage iterates (adjoint implies --adjoint)')
 parser.add_argument('--morph',action='store_true',help='v2: one design box and a short shape morph; implies --adjoint')
 parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
 parser.add_argument('--actuator-disks',action='store_true',help='v2: two actuator disks (2 N each) above the sphere in a 2 m/s flow, experimental')
@@ -51,8 +53,9 @@ if args.openings:args.mode='internal'
 elements=bool(args.onground or args.wheels or args.multi_mrf or args.porous or args.openings or args.actuator_disks)
 if args.transient and args.mode!='external':raise SystemExit('--transient needs --mode external')
 if args.morph:args.adjoint=True
+if args.user_stop=='adjoint':args.adjoint=True
 if args.adjoint and args.mode!='external':raise SystemExit('--adjoint needs --mode external')
-v2=args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint or bool(args.compressible)
+v2=bool(args.user_stop) or args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint or bool(args.compressible)
 
 
 def two_spheres():
@@ -178,7 +181,8 @@ if args.adjoint:
     s.schema_version=2
     s.design.enabled=True
     s.design.objective='drag'
-    s.design.iterations=30
+    s.design.iterations=50  # the model's minimum
+    if args.user_stop=='adjoint':s.design.iterations=1000  # long enough to be stopped part-way
     s.design.cycles=2
     s.flow.turbulence='laminar'
     if args.morph:
@@ -187,6 +191,9 @@ if args.actuator_disks:
     from gustsim.models import ActuatorDisk
     s.flow.speed=2;s.solver.iterations=max(s.solver.iterations,150)
     s.elements.actuator_disks=[ActuatorDisk(name=f'motor{i}',center=(x,0,.2),axis=(0,0,1),diameter_m=.16,thrust_n=2.0) for i,x in ((1,-.12),(2,.12))]
+if args.user_stop=='solve':
+    # Long enough, and a residual target out of reach, so that only the stop request ends it.
+    s.solver.iterations=3000;s.solver.residual_target=1e-12;s.flow.speed=1.0
 if args.iterations:s.solver.iterations=args.iterations
 if args.openings:
     inlet=next(b.patch for b in s.boundaries if b.kind=='velocity_inlet')
@@ -200,7 +207,18 @@ if args.compile_only:
     case=config.DATA/'compile_only';foam.compile_case(s,case)
     print('Compiled',sorted(p.relative_to(case).as_posix() for p in case.rglob('*') if p.is_file() and 'triSurface' not in p.parts))
     raise SystemExit(0)
-job=db.enqueue(s.model_dump());db.claim();process_job(job)
+job=db.enqueue(s.model_dump());db.claim()
+if args.user_stop:
+    import threading
+    def press_stop(run_id,stage,count):
+        # What the button does (POST /api/simulations/{id}/finish): set runs.finish on the running solve.
+        log=config.DATA/'runs'/run_id/'logs'/f'{stage}.log'
+        while db.run(run_id)['status'] not in db.TERMINAL:
+            if db.run(run_id)['stage']==stage and log.is_file() and log.read_text(errors='replace').count('\nTime = ')>=count:
+                db.update(run_id,finish=1);print('USER STOP requested during',stage,flush=True);return
+            time.sleep(.5)
+    threading.Thread(target=press_stop,args=(job['id'],args.user_stop,20 if args.user_stop=='solve' else 3),daemon=True).start()
+process_job(job)
 r=db.run(job['id'])
 print(json.dumps({'id':r['id'],'status':r['status'],'stage':r['stage'],'error':r['error'],'metrics':r['result'].get('metrics'),
                   'fields_available':r['result'].get('fields_available'),'termination':r['result'].get('termination'),
@@ -244,8 +262,29 @@ if args.fo_probe:
     missing=expected-written
     print('Output fields at',final.name,sorted(written))
     assert not missing,f'function objects did not write: {sorted(missing)} (check keywords on this OpenFOAM release)'
-if args.adjoint:
-    advice=[f for f in r['result']['findings'] if f['code']=='design_advice']
+if args.user_stop=='solve':
+    assert r['result']['termination']=='user_stopped',r['result']['termination']
+    assert (root/'results/user_stop.json').is_file()
+    final=max(float(p.name) for p in root.iterdir() if p.is_dir() and p.name.replace('.','',1).isdigit())
+    assert 20<=final<3000,final
+    print('Stopped by the user at iteration',final,'| solver_termination:',next(f for f in r['result']['findings'] if f['code']=='solver_termination'))
+    if args.adjoint:
+        assert any('skipped because you stopped' in f['detail'] for f in r['result']['findings'] if f['code']=='design_advice')
+if args.adjoint and args.user_stop!='solve':
+    # The adjoint's primal iterations write new postProcessing segments; they must not reach the solve's loads.
+    primal=json.loads((root/'results/solve_tables.json').read_text())['primal_time']
+    segments=sorted(p.name for p in (root/'postProcessing/loads').iterdir())
+    assert all(float(name)<float(primal) for name in segments),(segments,primal)
+    assert (root/'postProcessing_adjoint').is_dir()
+    history=r['result'].get('history') or []
+    assert history and max(h['iteration'] for h in history)<=float(primal),'adjoint iterations reached the solve history'
+    print('Solve tables',segments,'| adjoint tables parked in postProcessing_adjoint | primal time',primal)
+advice=[f for f in r['result']['findings'] if f['code']=='design_advice']
+if args.user_stop=='adjoint' and advice and 'stopped at your request' in advice[-1]['detail']:
+    print('Design advice was stopped part-way; the steady solution was kept')
+elif args.adjoint and args.user_stop!='solve':
+    if args.user_stop=='adjoint':
+        print('NOTE: the adjoint finished before the 2 s heartbeat saw the stop request; the stop path was not exercised')
     assert advice and advice[-1]['status']=='info',advice
     assert (root/'results'/'adjoint_run.json').is_file()
     parked=json.loads((root/'results'/'adjoint_run.json').read_text())

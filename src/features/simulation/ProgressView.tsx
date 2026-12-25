@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, CircleAlert, Loader2, RotateCcw, Square } from 'lucide-react';
+import { Check, CircleAlert, Loader2, RotateCcw, Square, StopCircle } from 'lucide-react';
 import { post } from '../../api/client';
 import { isActive, useMonitor, useRun, useRunEvents } from '../../api/queries';
 import type { Finding, Run, Simulation } from '../../api/types';
@@ -8,7 +8,9 @@ import { SeriesChart } from '../../charts/SeriesChart';
 import { Badge, Card, Check as CheckBox, Notice, ProgressBar, cx, significant, toast } from '../../ui';
 import { ViewerFrame } from '../../viewer/ViewerFrame';
 
-const STAGES: [string, string][] = [['mesh', 'Mesh'], ['review', 'Mesh check'], ['solve', 'Solve'], ['package', 'Results'], ['completed', 'Report']];
+const ITERATING = ['solve_startup', 'solve', 'transient', 'sliding', 'free_surface', 'adjoint_decompose', 'adjoint'];
+
+const STAGES: [string, string][] =[['mesh', 'Mesh'], ['review', 'Mesh check'], ['solve', 'Solve'], ['package', 'Results'], ['completed', 'Report']];
 
 function stageState(simulation: Simulation, key: string): 'done' | 'active' | 'pending' | 'failed' {
   const order = STAGES.map(([k]) => k);
@@ -113,6 +115,16 @@ export function ProgressView({ simulation }: { simulation: Simulation }) {
   const failed = simulation.status === 'failed';
   const solveRunning = run?.kind === 'solve' && isActive(run.status);
   async function cancel() { try { await post(`/simulations/${simulation.id}/cancel`); client.invalidateQueries({ queryKey: ['simulation'] }); } catch (e) { toast.error(e); } }
+  // Iterating stages that can stop early and keep their current solution (worker.STOPPABLE).
+  const stoppable = run?.kind === 'solve' && run.status === 'running' && ITERATING.includes(run.stage);
+  const stopping = Boolean(run?.finish);
+  async function finish() {
+    try {
+      await post(`/simulations/${simulation.id}/finish`);
+      client.invalidateQueries({ queryKey: ['simulation'] }); client.invalidateQueries({ queryKey: ['run'] });
+      toast.info('Stopping: the solver writes its current iteration, then the results are packaged.');
+    } catch (e) { toast.error(e); }
+  }
   async function retry() {
     try { await post(`/runs/${simulation.current_run_id}/retry`); client.invalidateQueries({ queryKey: ['simulation'] }); toast.info('A new attempt is queued; the failed one is kept.'); }
     catch (e) { toast.error(e); }
@@ -125,6 +137,9 @@ export function ProgressView({ simulation }: { simulation: Simulation }) {
         {simulation.status === 'queued' && !run?.started && <p className="hint">Waiting for the compute worker. Jobs run one at a time per lane.</p>}
         {failed && <Notice tone="bad" title="This attempt failed">{simulation.error || run?.error || 'See the log for details.'}</Notice>}
         <div className="flex gap-2">
+          {stoppable && <button className="btn-primary btn-sm" onClick={finish} disabled={stopping}
+            title="Write the current iteration, skip any remaining iterating stages and package the results. The run is reported as stopped by you, not as converged.">
+            <StopCircle size={13} />{stopping ? 'Stopping…' : 'Stop and use current results'}</button>}
           {isActive(simulation.status) && <button className="btn-secondary btn-sm" onClick={cancel}><Square size={13} />Cancel</button>}
           {failed && <button className="btn-primary btn-sm" onClick={retry}><RotateCcw size={13} />Retry as a new attempt</button>}
         </div>

@@ -662,6 +662,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{identifier}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish
+         * @description Stop iterating and keep the current solution: the solver writes its current iteration,
+         *     later iterating stages are skipped, and the results are packaged as usual. The run is
+         *     reported as stopped by the user, never as converged.
+         */
+        post: operations["finish_api_runs__identifier__finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{identifier}/monitor": {
         parameters: {
             query?: never;
@@ -925,6 +947,23 @@ export interface paths {
         put?: never;
         /** Continue Simulation */
         post: operations["continue_simulation_api_simulations__identifier__continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/simulations/{identifier}/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finish Simulation */
+        post: operations["finish_simulation_api_simulations__identifier__finish_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3934,6 +3973,37 @@ export interface operations {
             };
         };
     };
+    finish_api_runs__identifier__finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     run_monitor_api_runs__identifier__monitor_get: {
         parameters: {
             query?: {
@@ -4504,6 +4574,37 @@ export interface operations {
             query?: {
                 acknowledge_warnings?: boolean;
             };
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    finish_simulation_api_simulations__identifier__finish_post: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 identifier: string;

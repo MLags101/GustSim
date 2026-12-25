@@ -360,6 +360,36 @@ def discard_later_times(case, primal_name):
                 shutil.rmtree(time_dir, ignore_errors=True)
 
 
+def solver_tables(case):
+    """Relative paths of every function-object table under postProcessing."""
+    case = Path(case)
+    root = case / 'postProcessing'
+    return sorted(p.relative_to(case).as_posix() for p in root.rglob('*') if p.is_file()) if root.is_dir() else []
+
+
+def park_tables(case, baseline):
+    """Move tables written after `baseline` (the adjoint's primal iterations) to
+    postProcessing_adjoint/, so loads, the convergence window and boundary values come from the
+    steady solve alone. The raw tables are kept. Returns the moved paths."""
+    case = Path(case)
+    root = case / 'postProcessing'
+    keep, moved = set(baseline), []
+    if not root.is_dir():
+        return moved
+    for path in sorted(p for p in root.rglob('*') if p.is_file()):
+        relative = path.relative_to(case).as_posix()
+        if relative in keep:
+            continue
+        target = case / 'postProcessing_adjoint' / path.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+        moved.append(relative)
+    for folder in sorted((p for p in root.rglob('*') if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    return moved
+
+
 def latest_time_name(case):
     times = [p.name for p in Path(case).iterdir() if p.is_dir() and _is_time(p.name)]
     return max(times, key=float) if times else None

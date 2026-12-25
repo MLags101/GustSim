@@ -436,3 +436,11 @@ The plan is in the session plan file.
   - It is sequenced by `pipeline.advance` like the mesh study, so it is restart-safe.
 - **UI.** The setup Elements step has a propeller (disk) editor with "Detect motors". The batch dialog has a "Forward-flight trim" mode, and the batch page a trim card.
 - **Not done:** swirl, radial loading and thrust-speed coupling of the disks. No disk combines with compressible flow.
+
+
+## Stop and use current results (2026-11-08)
+
+- **What it does.** The progress page has "Stop and use current results" next to Cancel, while a solve is iterating. It writes the current iteration and skips the remaining iterating stages: the robust second-order stage, the transient continuation and design advice. Then it packages the results with termination `user_stopped`, which is never reported as converged.
+- **Where it is exposed.** API `POST /api/simulations/{id}/finish`, MCP `gustsim_stop_simulation`. Schema migration 7 adds `runs.finish`, so the API backs up the database on first start.
+- **Design-advice fix.** The progress label now names the stage. The adjoint's force and residual tables move to `postProcessing_adjoint/` when it ends, because they would otherwise have been averaged into the reported loads.
+- **Details** are in VALIDATION.md. The adjoint stop path has not been seen on a real run: the smoke adjoint was too short to be stopped part-way.

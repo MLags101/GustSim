@@ -4845,6 +4845,44 @@
     "summary": "Artifact"
    }
   },
+  "/api/runs/{identifier}/finish": {
+   "post": {
+    "description": "Stop iterating and keep the current solution: the solver writes its current iteration,\nlater iterating stages are skipped, and the results are packaged as usual. The run is\nreported as stopped by the user, never as converged.",
+    "operationId": "finish_api_runs__identifier__finish_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Finish"
+   }
+  },
   "/api/runs/{identifier}/monitor": {
    "get": {
     "description": "Residual and load histories read from the solver's own tables (authoritative backfill\nfor live charts; the SSE stream carries the same row shapes incrementally).",
@@ -5652,6 +5690,43 @@
      }
     },
     "summary": "Continue Simulation"
+   }
+  },
+  "/api/simulations/{identifier}/finish": {
+   "post": {
+    "operationId": "finish_simulation_api_simulations__identifier__finish_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Finish Simulation"
    }
   },
   "/api/studies": {

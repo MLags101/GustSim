@@ -204,6 +204,8 @@ def analyze(case:Path,spec:SimulationSpec):
     if spec.rotation.enabled and not v2:check("torque_stability",torque_steady<0.01 if torque_steady is not None else None,"Torque variation below 1% over the last 20 iterations")
     converged="solution converged" in text.lower()
     stopped_by=((convergence or {}).get("stop") or {}).get("by")
+    if (case/"results"/"user_stop.json").exists() and stopped_by!="implausible_flow":
+        stopped_by="user_stopped"
     termination="residual_control" if converged else stopped_by or ("end_time" if time_marching else "iteration_limit")
     if transient_stats is not None:
         termination="transient_complete" if transient_stats.get("state") in ("converged","review") else "transient_incomplete"
@@ -213,7 +215,8 @@ def analyze(case:Path,spec:SimulationSpec):
                   "runaway_stopped":"Stopped because the monitored loads ran away; inspect the setup and mesh",
                   "implausible_flow":"Stopped by the plausibility guard: the peak velocity or the load became physically impossible",
                   "end_time":"Marched to the planned simulated time; whether the loads settled is the load-convergence check",
-                  "iteration_limit":"Stopped at the iteration budget before the convergence criteria were met"}
+                  "iteration_limit":"Stopped at the iteration budget before the convergence criteria were met",
+                  "user_stopped":"Stopped at your request before the convergence criteria were met; the loads are averaged over what was solved"}
         check("solver_termination",termination in ("residual_control","force_convergence","end_time"),messages[termination])
     else:
         term_msg="SIMPLE residual-control convergence reported" if converged else f"Stopped at iteration limit ({spec.solver.iterations} iter) before residual convergence; increase iterations in solver controls"

@@ -317,6 +317,17 @@ def cancel(identifier:str):
     db.update(identifier,cancel=1,**({"status":"cancelled","stage":"cancelled"} if run["status"] in ("queued","generating") else {}))
     return db.run(identifier)
 
+@app.post("/api/runs/{identifier}/finish")
+def finish(identifier:str):
+    """Stop iterating and keep the current solution: the solver writes its current iteration,
+    later iterating stages are skipped, and the results are packaged as usual. The run is
+    reported as stopped by the user, never as converged."""
+    run=db.run(identifier)
+    if run["kind"]!="solve" or run["status"]!="running":raise ValueError("Only a running solve can be stopped early")
+    db.update(identifier,finish=1)
+    db.event(identifier,{"stage":run["stage"],"message":"Stop requested: the solver writes its current iteration, then the results are packaged"})
+    return db.run(identifier)
+
 @app.post("/api/runs/{identifier}/retry",status_code=202)
 def retry(identifier:str,guided:bool=False):
     r=db.run(identifier)
@@ -525,6 +536,11 @@ def patch_simulation(identifier:str,body:dict):
 def continue_simulation(identifier:str,acknowledge_warnings:bool=False):
     from . import pipeline
     return pipeline.describe(pipeline.continue_after_review(identifier,acknowledge_warnings))
+
+@app.post('/api/simulations/{identifier}/finish')
+def finish_simulation(identifier:str):
+    from . import pipeline
+    return pipeline.describe(pipeline.finish(identifier))
 
 @app.post('/api/simulations/{identifier}/cancel')
 def cancel_simulation(identifier:str):

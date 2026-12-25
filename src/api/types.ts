@@ -34,7 +34,7 @@ export interface SceneData { points: number[]; polys: number[]; groups: number[]
 export type RunStatus = 'queued' | 'running' | 'generating' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export interface Run {
   id: string; created: number; updated: number; status: RunStatus; stage: string; kind: string; spec: any; result: any;
-  study_id?: string | null; parent_id?: string | null; error?: string | null; lane?: string; simulation_id?: string | null;
+  study_id?: string | null; parent_id?: string | null; error?: string | null; lane?: string; simulation_id?: string | null; cancel?: number; finish?: number;
   attempt?: number; retry_of?: string | null; retry_reason?: string | null; started?: number | null; finished?: number | null;
   configuration_id?: string | null; progress?: { percent: number; label: string; basis: string; convergence?: any };
 }

@@ -408,3 +408,39 @@ There is a new golden, `actuator_disks`.
 This is an unconverged, coarse execution check with a thick (0.15 D) uniform disk, not a comparison. The `actuator_disk_momentum` gate has to judge the source against momentum theory on a converged, refined case.
 
 **Not run.** No trim study has run on the worker.
+
+
+## Stop and use current results; design-advice tables (2026-11-08)
+
+**Report.** A battery-cover run (aerodynamics, k–ω SST, early stop on, design advice on, 9 processes) "converged at 220 but kept going to about 500". The run's events and case show what happened:
+
+- Early stopping worked. The loads settled at 220 and the averaging window settled at 420. The monitor asked for a stop and the solver wrote time 422 and exited.
+- The worker then started the experimental design-advice stage. `adjointOptimisationFoam` restarted from 422 for 400 more iterations, and the user cancelled it 103 iterations in.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Iterations kept counting after convergence | The design-advice stage that follows the solve re-runs primal iterations through the same function objects. Its progress label was a 2 % phase estimate that did not name the stage. | The progress label names the stage, for example "Solve finished at iteration 422. Design advice (adjoint, experimental): iteration 100 of 400", from 88 to 92 %. The live charts leave out the adjoint's tables (`results/solve_tables.json`). |
+| Not seen yet, latent: a completed design-advice run would average the adjoint's iterations into the reported loads, convergence window and boundary values | `postProcessing/<object>/<primal time>/` segments were read as part of the solve | When the adjoint stage ends (finished, failed, cancelled or stopped), every table it added moves to `postProcessing_adjoint/`. The raw data is kept. |
+| `smoke_linux.py --adjoint` could not have run | It set `design.iterations=30`; the model requires at least 50 | 50 |
+
+**Stop and use current results.**
+- **How to trigger it:** the button, `POST /api/simulations/{id}/finish` (or `/api/runs/{id}/finish`), or the MCP tool `gustsim_stop_simulation`.
+- **Storage:** sets `runs.finish`, added by migration 7. The column is additive, and the migration framework takes a verified backup first.
+- **Iterating stages** (`solve_startup`, `solve`, `transient`, `sliding`, `free_surface`): the worker writes `gustsim.stop`, and the solver writes its current iteration through the case's abort function object.
+- **Later iterating stages** are skipped, and a finding says so:
+  - the second-order stage of the robust profile, so the results are then first order;
+  - the transient continuation, so the results are then the steady solution;
+  - design advice.
+- **The adjoint itself** is ended rather than asked to write, because a part-converged sensitivity map would mislead.
+- **How the run is reported:** termination `user_stopped`. The solver-termination check fails, so the run is never reported as converged. The loads are averaged over the averaging window if one had started, otherwise over the trailing 20 %.
+- **Spec v1 cases** have no stop hook and run to their end, with a warning event.
+
+**Runs on the pinned v2606 image** (dev compose worker, 2 processes):
+
+| Command | Result |
+|---|---|
+| `smoke_linux.py --user-stop solve` | A 3000-iteration laminar sphere at 1 m/s with a 1e-12 residual target. The stop was pressed after 20 iterations and the solver wrote iteration 168. Status completed, termination `user_stopped`, solver_termination `fail`. |
+| `smoke_linux.py --adjoint` | Completed with the results package. The steady loads table is segment 0 only; the adjoint's segment (time 40 on) is in `postProcessing_adjoint/`; the result history ends at the primal time 40. |
+| `smoke_linux.py --user-stop adjoint` | The stop was requested during the adjoint, but this coarse adjoint ran for 1.6 s, shorter than the 2 s heartbeat, so it finished normally. The stop path of the adjoint is covered only by `tests/test_user_stop.py` (fake solver), not by a real run. |
+
+The stop takes effect at the next heartbeat, within about 2 s. On a fast mesh the solver can run some iterations more in that time (168 rather than 20 above).
