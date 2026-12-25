@@ -33,7 +33,7 @@ def peak_velocity_function():
 
 
 def output_functions(spec, wall_patches):
-    """Surface and volume fields for the results package (written at write times only)."""
+    """Surface and volume fields for the results package, computed at write times only."""
     rho = spec.fluid.density
     # interFoam's p is in Pa: the pressure function object then reads the mixture density field
     # `rho`, and coefficients refer to the water density.
@@ -47,21 +47,21 @@ def output_functions(spec, wall_patches):
     out = ''
     if wall_patches:
         out += (f'\nwallShearStress {{ type wallShearStress; libs (fieldFunctionObjects); patches ({" ".join(wall_patches)}); '
-                'writeControl writeTime; log false; errors warn; }')
+                'executeControl writeTime; writeControl writeTime; log false; errors warn; }')
     reference = coefficient_reference(spec)
     if reference is not None:
         out += (f'\npressureCoefficient {{ type pressure; libs (fieldFunctionObjects); mode staticCoeff; result Cp; '
-                f'{density} pRef 0; pInf {p_inf!r}; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
+                f'{density} pRef 0; pInf {p_inf!r}; UInf {vector(reference)}; executeControl writeTime; writeControl writeTime; errors warn; }}')
         # The incompressible total pressure p + rho|U|²/2 is wrong across shocks; the results
         # package derives the isentropic total-pressure ratio for compressible runs instead.
         if compressible is None:
             out += (f'\ntotalPressureCoefficient {{ type pressure; libs (fieldFunctionObjects); mode totalCoeff; result Cpt; '
-                    f'{density} pRef 0; pInf 0; UInf {vector(reference)}; writeControl writeTime; errors warn; }}')
-    out += '\nQcriterion { type Q; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }'
-    out += '\nvorticityField { type vorticity; libs (fieldFunctionObjects); writeControl writeTime; errors warn; }'
+                    f'{density} pRef 0; pInf 0; UInf {vector(reference)}; executeControl writeTime; writeControl writeTime; errors warn; }}')
+    out += '\nQcriterion { type Q; libs (fieldFunctionObjects); executeControl writeTime; writeControl writeTime; errors warn; }'
+    out += '\nvorticityField { type vorticity; libs (fieldFunctionObjects); executeControl writeTime; writeControl writeTime; errors warn; }'
     if spec.flow.turbulence != 'laminar' and spec.outputs.noise:
         out += (f'\nnoiseEstimate {{ type proudmanAcousticPower; libs (fieldFunctionObjects); alphaEps 0.1; '
-                f'rhoInf {rho}; aRef {spec.fluid.speed_of_sound}; writeControl writeTime; errors warn; }}')
+                f'rhoInf {rho}; aRef {spec.fluid.speed_of_sound}; executeControl writeTime; writeControl writeTime; errors warn; }}')
     return out
 
 
@@ -75,7 +75,7 @@ def part_force_functions(spec, meta, patches, force_function):
             selected = [p for p in part['patches'] if p in patches]
             if selected:
                 groups.append((f'part_{index}', selected))
-    return ''.join('\n' + force_function('group_' + name, selection) for name, selection in groups if selection), groups
+    return ''.join('\n' + force_function('group_' + name, selection, log=False) for name, selection in groups if selection), groups
 
 
 def solver_fields(spec):

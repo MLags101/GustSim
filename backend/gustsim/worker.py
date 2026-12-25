@@ -86,7 +86,7 @@ CURRENT_LANE='compute'
 ALLOWED_PROGRAMS={'blockMesh','surfaceFeatureExtract','snappyHexMesh','checkMesh','decomposePar','reconstructPar',
     'reconstructParMesh','renumberMesh','potentialFoam','simpleFoam','pimpleFoam','interFoam','adjointOptimisationFoam',
     'rhoSimpleFoam','rhoCentralFoam',
-    'topoSet','setFields','mapFields','foamToVTK','createBaffles','mergeOrSplitBaffles','pvbatch','ffmpeg','mpirun'}
+    'topoSet','setFields','mapFields','createBaffles','mergeOrSplitBaffles','pvbatch','ffmpeg','mpirun'}
 
 def program_allowed(command):
     if not command:return False
@@ -276,7 +276,7 @@ def process_job(job,executor=None):
             left=budget-(time.monotonic()-started)
             if left<=0: raise RuntimeError(f'Attempt exceeded the configured time limit of {limit} minutes')
             return left
-        reused=False
+        reused=checked=False
         if job.get('parent_id') and job['kind']=='solve':
             parent=db.run(job['parent_id'])
             if parent['kind']=='mesh' and parent['status']=='completed':
@@ -284,12 +284,13 @@ def process_job(job,executor=None):
                 source=config.DATA/'runs'/parent['id']
                 with keepalive(identifier): shutil.copytree(source/'constant/polyMesh',root/'constant/polyMesh')
                 reused=True
-                db.event(identifier,{'stage':'mesh_reuse','message':'Using the reviewed mesh from '+parent['id']})
+                checked=carry_mesh_evidence(source,root)
+                db.event(identifier,{'stage':'mesh_reuse','message':'Using the reviewed mesh from '+parent['id']+(' and its checks' if checked else '')})
         v2=spec.schema_version>=2
         mesh_started=time.monotonic()
         mesh_method='reused' if reused else build_mesh(identifier,executor,root,spec,timeout)
         commands=[(['checkMesh','-meshQuality'],'check'),(['checkMesh','-allTopology','-allGeometry'],'mesh_diagnostics')]
-        for command,stage in commands:
+        for command,stage in [] if checked else commands:
             try: executor.run(identifier,command,root,stage,timeout())
             except RuntimeError:
                 # Extended diagnostics are advisory, but only tolerate the failure when the
@@ -313,8 +314,12 @@ def process_job(job,executor=None):
         if spec.schema_version>=2:
             # What the mesh did with the model: leaks through openings, covered parts and lost ones.
             from . import leak
+            known=root/'mesh-inspection.json'
             try:
-                with keepalive(identifier): inspection=leak.run(root)
+                if checked and known.is_file():inspection=json.loads(known.read_text(encoding='utf-8'))
+                else:
+                    with keepalive(identifier): inspection=leak.run(root)
+                    known.write_text(json.dumps(inspection),encoding='utf-8')
             except Exception as e:
                 inspection_error=str(e)
                 db.event(identifier,{'stage':'check','level':'warning','message':'The mesh could not be compared with the model: '+inspection_error})
@@ -326,9 +331,10 @@ def process_job(job,executor=None):
         from .mesh_preview import create as mesh_preview
         preview_ok=False
         try:
-            meta=json.loads((root/'geometry.json').read_text())
-            with keepalive(identifier):
-                mesh_preview(root,[(a+b)/2 for a,b in zip(*meta['bounds'])])
+            if not (checked and (root/'mesh-preview.vtp').is_file()):
+                meta=json.loads((root/'geometry.json').read_text())
+                with keepalive(identifier):
+                    mesh_preview(root,[(a+b)/2 for a,b in zip(*meta['bounds'])])
             preview_ok=True
         except Exception as e:
             db.event(identifier,{'stage':'mesh_preview','message':str(e),'level':'warning'})
@@ -384,7 +390,6 @@ def process_job(job,executor=None):
             from .estimate import record_mesh
             record_mesh(spec,int(cell_match.group(1)),time.monotonic()-mesh_started)
         if job['kind']=='mesh':
-            executor.run(identifier,['foamToVTK','-constant','-ascii'],root,'mesh_export',timeout())
             db.update(identifier,status='completed',stage='completed')
             return
         solve_started=time.monotonic()
@@ -504,6 +509,20 @@ def build_mesh(identifier,executor,root,spec,timeout):
         executor.run(identifier,['renumberMesh','-overwrite'],root,'renumber',timeout())
     return method
 
+MESH_LOGS=('meshing','check','mesh_diagnostics')
+
+def carry_mesh_evidence(source,root):
+    """Copy the checks of a reviewed mesh beside its copy, instead of repeating them on identical
+    cells. The meshing log carries the layer coverage, which a new check could not recover.
+    Returns False, copying nothing, when the mesh run has no complete checks to carry over."""
+    logs=[source/'logs'/f'{name}.log' for name in MESH_LOGS]
+    if not all(p.is_file() for p in logs):return False
+    (root/'logs').mkdir(exist_ok=True)
+    for path in logs:shutil.copy2(path,root/'logs'/path.name)
+    for path in [*source.glob('mesh-*.vtp'),source/'mesh-inspection.json']:
+        if path.is_file():shutil.copy2(path,root/path.name)
+    return True
+
 def solve(identifier,executor,root,spec,timeout):
     """Decompose, initialise, solve (optionally in two numerics stages) and reconstruct.
     Returns informational findings about what was actually done."""
@@ -620,7 +639,10 @@ def solve(identifier,executor,root,spec,timeout):
             f"Transient pimpleFoam from the steady solution: {times['duration_s']:.4g} s "
             f"({times['flow_throughs']:.3g} domain flow-throughs), averaged from {times['average_start']-times['start']:.4g} s, "
             f"maximum Courant number {times['max_courant']:g}"})
-    if parallel:executor.run(identifier,['reconstructPar','-latestTime'],root,'reconstructing',timeout())
+    if parallel:
+        executor.run(identifier,['reconstructPar','-latestTime'],root,'reconstructing',timeout())
+        if v2 and spec.time.mode!='transient' and (root/f'{latest_time() or 0:g}'/'U').is_file():
+            remove_processor_dirs(root)  # the same mesh and fields again, split per process
     if v2 and spec.design.enabled and spec.time.mode!='transient':
         _design_advice(identifier,executor,root,spec,timeout,notes)
     return notes

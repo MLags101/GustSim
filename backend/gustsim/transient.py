@@ -109,7 +109,7 @@ def write_schemes(spec, folder):
 
 
 def write_solution(spec, folder):
-    from .foam import write
+    from .foam import GRADIENT_CACHE, write
     write(folder, 'system/fvSolution',
           'solvers { p { solver GAMG; tolerance 1e-7; relTol 0.01; smoother GaussSeidel; } '
           'pFinal { solver GAMG; tolerance 1e-7; relTol 0; smoother GaussSeidel; } '
@@ -118,7 +118,7 @@ def write_solution(spec, folder):
           '"(U|k|omega)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0.1; } '
           '"(U|k|omega)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; } }\n'
           'PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 1; consistent no; }\n'
-          'relaxationFactors { equations { ".*" 1; } }')
+          'relaxationFactors { equations { ".*" 1; } }' + ('' if spec.time.sliding_mesh else GRADIENT_CACHE))
 
 
 def frame_function(spec, wall_patches, times, point):

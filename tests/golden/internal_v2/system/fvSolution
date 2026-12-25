@@ -10,3 +10,4 @@ solvers { p { solver GAMG; tolerance 1e-8; relTol 0.01; smoother GaussSeidel; } 
 SIMPLE { nNonOrthogonalCorrectors 1; consistent yes; residualControl { p 1e-05; U 1e-05; "(k|omega)" 1e-05; } }
 relaxationFactors { equations { U 0.9; ".*" 0.7; } }
 potentialFlow { nNonOrthogonalCorrectors 3; }
+cache { grad(U); }

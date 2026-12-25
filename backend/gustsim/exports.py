@@ -126,7 +126,11 @@ def export_run(run,kind):
     if not (root/'simulation.json').exists():raise ValueError('The case has not been generated yet')
     target=out/(run['id']+'-'+kind+'.zip');tmp=target.with_suffix('.'+os.urandom(4).hex()+'.tmp')
     with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+        # Once the fields are reconstructed, processor*/ holds the same mesh and fields again. A
+        # transient run and an unfinished solve keep theirs: some times exist only there.
+        split=run['status']=='completed' and ((run['spec'].get('time') or {}).get('mode') or 'steady')=='steady'
         for path in root.rglob('*'):
+            if split and path.relative_to(root).parts[0].startswith('processor'):continue
             if path.is_file() and not path.is_symlink():z.write(path,'case/'+path.relative_to(root).as_posix())
         z.writestr('manifest.json',json.dumps(manifest(run),indent=2))
         z.writestr('report.html',report_html(run))

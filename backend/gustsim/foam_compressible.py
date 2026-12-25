@@ -244,7 +244,8 @@ def prepare(spec, folder, boundaries):
     for name, (dimensions, value, cls) in fields.items():
         write(folder, '0/' + name, f'dimensions {dimensions};\ninternalField uniform {value};\nboundaryField\n{{\n{entries[name]}}}', cls)
     write(folder, 'system/fvSchemes', schemes(spec))
-    write(folder, 'system/fvSolution', solution(spec))
+    from .foam import GRADIENT_CACHE
+    write(folder, 'system/fvSolution', solution(spec) + GRADIENT_CACHE)
     if not supersonic(spec):
         # rhoSimpleFoam's first SIMPLE iterations from a uniform Mach 0.8 start drove T negative
         # (iteration 50 on the pinned image); a temperature band far outside the physical range

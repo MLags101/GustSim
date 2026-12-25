@@ -89,6 +89,13 @@ def write_schemes(spec,folder,robust_start=False):
     write(folder,"system/fvSchemes",f"ddtSchemes {{ default steadyState; }}\ngradSchemes {{ default cellLimited Gauss linear 1; }}\ndivSchemes {{ default none; div(phi,U) {momentum}; {turbulent_div} div((nuEff*dev2(T(grad(U))))) Gauss linear; }}\nlaplacianSchemes {{ default Gauss linear limited 0.5; }}\ninterpolationSchemes {{ default linear; }}\nsnGradSchemes {{ default limited 0.5; }}\nwallDist {{ method meshWave; }}")
 
 
+# Every wall-load function object needs the velocity gradient. Without the cache an assembly with 42
+# parts recomputed it 85 times per iteration and spent 80 % of the solve on it (4.8 -> 0.8 s per
+# iteration on 0.8 million cells). OpenFOAM renews a cached gradient whenever U has changed, so the
+# solution is the same; it is left out where the mesh moves.
+GRADIENT_CACHE="\ncache { grad(U); }"
+
+
 def write_solution(spec,folder):
     solvers=f'''solvers {{ p {{ solver GAMG; tolerance 1e-8; relTol 0.01; smoother GaussSeidel; }} "(U|k|omega)" {{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0.1; }}'''
     consistent="yes"
@@ -107,9 +114,10 @@ def write_solution(spec,folder):
     else:
         relaxation="relaxationFactors { fields { p 0.3; } equations { U 0.7; k 0.7; omega 0.7; } }"
         potential=""
+    cache=GRADIENT_CACHE if spec.schema_version>=2 else ""
     write(folder,"system/fvSolution",f'''{solvers} }}
 SIMPLE {{ nNonOrthogonalCorrectors 1; consistent {consistent}; residualControl {{ p {spec.solver.residual_target}; U {spec.solver.residual_target}; "(k|omega)" {spec.solver.residual_target}; }} }}
-{relaxation}{potential}''')
+{relaxation}{potential}{cache}''')
 
 
 def write_control(spec,folder,functions,end,start_from="startTime"):
@@ -120,7 +128,7 @@ def write_control(spec,folder,functions,end,start_from="startTime"):
         return
     write(folder,"system/controlDict",f'''application simpleFoam;
 startFrom {start_from}; startTime 0; stopAt endTime; endTime {end}; deltaT 1;
-writeControl timeStep; writeInterval {spec.solver.write_interval}; purgeWrite 0;
+writeControl timeStep; writeInterval {spec.solver.write_interval}; purgeWrite {2 if spec.schema_version>=2 else 0};
 writeFormat binary; writePrecision 10; writeCompression off; timeFormat general; timePrecision 10;
 runTimeModifiable false;
 functions {{ {functions} }}''')
@@ -311,7 +319,7 @@ mergeTolerance 1e-6;
     # Porous resistance is a body force on the fluid. Only the total loads include it (reported
     # as a separate column); per-surface, part, wheel and rotor loads are wall loads only, so
     # the radiator is not counted once per object.
-    def force_function(name,selection,porosity=False):
+    def force_function(name,selection,porosity=False,log=True):
         porous=" porosity yes;" if porosity else ""
         # interFoam's p is already in Pa and its density is the VOF mixture field `rho`.
         density="rho rho;" if spec.free_surface is not None else f"rho rhoInf; rhoInf {spec.fluid.density};"
@@ -319,20 +327,20 @@ mergeTolerance 1e-6;
         if spec.compressible is not None:
             # Absolute p in Pa and the density field; loads are gauge against the free stream.
             density=f"rho rho; rhoInf {spec.fluid.density!r};";reference=f"pRef {spec.compressible.pressure_pa!r};"
-        return f'''{name} {{ type forces; libs ("libforces.so"); patches ({' '.join(selection)}); {density} {reference} CofR {vector(spec.references.origin)}; log true;{porous} writeControl timeStep; writeInterval 1; }}'''
+        return f'''{name} {{ type forces; libs ("libforces.so"); patches ({' '.join(selection)}); {density} {reference} CofR {vector(spec.references.origin)}; log {'true' if log else 'false'};{porous} writeControl timeStep; writeInterval 1; }}'''
     load_selection=spec.use_case.force_patches if spec.use_case and spec.use_case.force_patches else force_patches
     v2=spec.schema_version>=2
     functions=force_function("loads",load_selection,porosity=bool(spec.elements.porous))
     # Per-surface loads stay for v1. v2 caps them (a STEP model has one surface per CAD face)
     # and reports named part groups instead.
     if not v2 or len(force_patches)<=64:
-        for p in force_patches:functions+="\n"+force_function("load_"+p,[p])
+        for p in force_patches:functions+="\n"+force_function("load_"+p,[p],log=not v2)
     for zone in spec.rotating_zones():functions+="\n"+force_function(foam_elements.zone_names(zone)[3],zone.patches)
     for wheel in spec.elements.wheels:functions+="\n"+force_function(f"wheel_{wheel.name}",wheel.patches)
     functions+=porous_functions
     residual_fields=" ".join(foam_functions.solver_fields(spec)) if v2 else "p U"
     functions+=f'\nresiduals {{ type solverInfo; libs ("libutilityFunctionObjects.so"); fields ({residual_fields}); writeControl timeStep; writeInterval 1; }}'
-    if spec.flow.turbulence!="laminar":functions+='\nyPlus { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+    if spec.flow.turbulence!="laminar":functions+='\nyPlus { type yPlus; libs ("libfieldFunctionObjects.so"); '+('executeControl writeTime; ' if v2 else '')+'writeControl writeTime; }'
     if spec.mode=='internal':
         functions+=f'\ntotalPressureField {{ type pressure; libs (fieldFunctionObjects); mode total; result gustsimTotalPressure; rho rhoInf; rhoInf {spec.fluid.density}; pRef 0; executeControl timeStep; executeInterval 1; writeControl timeStep; writeInterval 1; }}'
     for b in boundaries:

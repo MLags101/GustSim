@@ -2,7 +2,7 @@
 import json
 import re
 
-MESH=[('queued',0),('preparing',3),('background',8),('features',15),('decompose_mesh',18),('meshing',30),('reconstruct_mesh',70),('renumber',73),('check',76),('mesh_diagnostics',82),('rotation',88),('mesh_export',94)]
+MESH=[('queued',0),('preparing',3),('background',8),('features',15),('decompose_mesh',18),('meshing',30),('reconstruct_mesh',70),('renumber',73),('check',76),('mesh_diagnostics',82),('rotation',88)]
 
 def last_time(path):
     """The last 'Time = ' value in the tail of a solver log, or None."""
@@ -34,10 +34,10 @@ def describe(run, root):
     if run['status'] in TERMINAL:
         return {'percent':0,'label':f"{TERMINAL[run['status']]} during {str(run['stage']).replace('_',' ')}",'basis':'stopped','stopped_stage':run['stage']}
     phase=dict(MESH).get(run['stage'],5)
-    if run['kind'] in ('import','prepare'):
+    if run['kind'] in ('import','prepare','video'):
         step=(run.get('result') or {}).get('progress') or {}
         return {'percent':min(99,100*step['fraction']) if step.get('fraction') is not None else 2,
-                'label':step.get('label') or ('Waiting for the CAD worker' if run['status']=='queued' else 'Starting'),'basis':'current step'}
+                'label':step.get('label') or (('Waiting for the results worker' if run['kind']=='video' else 'Waiting for the CAD worker') if run['status']=='queued' else 'Starting'),'basis':'current step'}
     detail='Phase estimate; individual phases can take very different amounts of time'
     if run['kind']=='solve' and run['stage'] in ('adjoint_decompose','adjoint','adjoint_reconstruct'):
         progress=design_advice(run,root)

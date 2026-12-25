@@ -320,6 +320,8 @@ def write_morph(spec, folder):
     foam.write(folder, 'constant/adjointTurbulenceProperties', body)
     foam.write(folder, 'constant/adjointRASProperties', body)
     extend_numerics(folder)
+    solution = folder / 'system' / 'fvSolution'
+    solution.write_text(solution.read_text(encoding='utf-8').replace(foam.GRADIENT_CACHE, ''), encoding='utf-8', newline='\n')  # the mesh moves
     control = folder / 'system' / 'controlDict'
     text = control.read_text(encoding='utf-8')
     text = re.sub(r'application\s+\w+;', 'application adjointOptimisationFoam;', text, count=1)

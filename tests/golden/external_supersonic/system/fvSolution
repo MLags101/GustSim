@@ -7,3 +7,4 @@ FoamFile
  object fvSolution;
 }
 solvers { "(rho|rhoU|rhoE)" { solver diagonal; } "(U|e|h|k|omega)" { solver smoothSolver; smoother GaussSeidel; nSweeps 2; tolerance 1e-9; relTol 0.01; } }
+cache { grad(U); }
