@@ -19,6 +19,8 @@ label has to survive into the run manifest and every export.
 import numpy as np
 import trimesh
 
+from . import surface
+
 # Wrapping is a geometry approximation, never an accuracy claim.
 FIDELITY = "wrapped"
 
@@ -58,29 +60,170 @@ def _radical_inverse(n, base):
     return result
 
 
-def plan(mesh, resolution=256, budget=320, pad=6):
-    """Choose a voxel size: `resolution` cells across the longest side, capped by `budget`."""
+# Grids of this many cells keep a whole wrap within about 1.5 GB and a few minutes.
+MAX_VOXELS = 80_000_000
+# Wrapped vertices this close to the CAD (in cells) are placed on it.
+PROJECTION_REACH = 1.5
+
+
+def plan(mesh, resolution=256, budget=MAX_VOXELS, pad=6):
+    """Choose a voxel size: `resolution` cells across the longest side, coarser only when the
+    whole grid would need more than `budget` cells."""
     extent = np.asarray(mesh.extents, dtype=float)
     longest = float(extent.max())
     if not np.isfinite(longest) or longest <= 0:
         raise ValueError("Cannot wrap degenerate geometry")
     spacing = longest / max(int(resolution), 8)
-    # Keep the grid inside a sane memory envelope on a 20 GB worker.
-    while np.any(np.ceil(extent / spacing) + 2 * pad + 1 > budget):
-        spacing *= 1.25
+    while np.prod(np.ceil(extent / spacing) + 2 * pad + 1) > budget:
+        spacing *= 1.02
     return spacing
 
 
-def wrap(mesh, resolution=256, smoothing=20, target_triangles=250_000, close_gaps=2):
+def polydata(mesh):
+    from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(np.ascontiguousarray(mesh.vertices, dtype=float), deep=True))
+    cells = vtkCellArray()
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    cells.SetCells(len(faces), numpy_to_vtkIdTypeArray(np.column_stack([np.full(len(faces), 3), faces]).ravel(), deep=True))
+    poly = vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetPolys(cells)
+    return poly
+
+
+def triangles_of(poly):
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    return trimesh.Trimesh(vtk_to_numpy(poly.GetPoints().GetData()).astype(float),
+                           vtk_to_numpy(poly.GetPolys().GetConnectivityArray()).reshape(-1, 3).astype(np.int64), process=False)
+
+
+class Nearest:
+    """Closest point and triangle of a surface."""
+
+    def __init__(self, mesh):
+        from vtkmodules.vtkCommonDataModel import vtkStaticCellLocator
+        self.poly = polydata(mesh)  # the locator does not own it
+        self.locator = vtkStaticCellLocator()
+        self.locator.SetDataSet(self.poly)
+        self.locator.BuildLocator()
+
+    def __call__(self, points, reach=None):
+        """(closest points, triangle or -1, distance); a finite `reach` limits the search."""
+        from vtkmodules.vtkCommonCore import reference
+        from vtkmodules.vtkCommonDataModel import vtkGenericCell
+        cell, face, sub, squared, inside = vtkGenericCell(), reference(0), reference(0), reference(0.0), reference(0)
+        out, index, distance, spot = np.array(points, dtype=float), np.full(len(points), -1, dtype=np.int64), np.full(len(points), np.inf), [0.0]*3
+        for i, point in enumerate(np.asarray(points, dtype=float).tolist()):
+            if reach is None:
+                self.locator.FindClosestPoint(point, spot, cell, face, sub, squared)
+            elif not self.locator.FindClosestPointWithinRadius(point, reach, spot, cell, face, sub, squared, inside):
+                continue
+            out[i], index[i], distance[i] = spot, face.get(), squared.get()
+        return out, index, np.sqrt(distance)
+
+
+def decimate(mesh, limit):
+    """Reduce a surface to about `limit` triangles. Returns (mesh, nearest source triangle of each)."""
+    out, _, _ = _cleaned(_quadric(mesh, limit))
+    if not len(out.faces) or len(out.faces) > limit:
+        raise ValueError(f"The surface could not be simplified to {limit:,} triangles; export it with fewer triangles")
+    return out, Nearest(mesh)(out.triangles_center)[1]
+
+
+def _cleaned(mesh):
+    return surface.clean(mesh, np.zeros(len(mesh.faces), dtype=np.int32))
+
+
+def _quadric(mesh, limit):
+    from vtkmodules.vtkFiltersCore import vtkQuadricDecimation
+    reduce = vtkQuadricDecimation()
+    reduce.SetInputData(polydata(mesh))
+    reduce.SetTargetReduction(1 - 0.95*limit/len(mesh.faces))
+    reduce.VolumePreservationOn()
+    reduce.Update()
+    return _trim_flaps(triangles_of(reduce.GetOutput()))
+
+
+def _trim_flaps(mesh):
+    """The reduction can leave a single triangle hanging on a closed surface: one of its edges is
+    shared by three triangles and another by none. Taking it off restores the closed surface."""
+    faces = np.asarray(mesh.faces)
+    while len(faces):
+        edges = np.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+        _, index, count = np.unique(edges[:, 0].astype(np.int64)*len(mesh.vertices) + edges[:, 1], return_inverse=True, return_counts=True)
+        shared = count[index.ravel()].reshape(-1, 3)
+        flap = (shared == 1).any(axis=1) & (shared > 2).any(axis=1)
+        if not flap.any():
+            break
+        faces = faces[~flap]
+    if len(faces) == len(mesh.faces):
+        return mesh
+    trimmed = trimesh.Trimesh(mesh.vertices, faces, process=False)
+    trimmed.remove_unreferenced_vertices()
+    return trimmed
+
+
+def project(mesh, source, reach):
+    """Move the vertices of a wrap onto the CAD where it is within `reach`. A move that would turn
+    a triangle over is taken back, so the surface stays as valid as it was."""
+    start = np.asarray(mesh.vertices, dtype=float)
+    target, _, distance = Nearest(source)(start, reach)
+    faces = np.asarray(mesh.faces)
+    def area_vectors(points):
+        corners = points[faces]
+        return np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    reference = area_vectors(start)
+    size = np.einsum('ij,ij->i', reference, reference)
+    moved = np.isfinite(distance)
+    while moved.any():
+        turned = np.einsum('ij,ij->i', reference, area_vectors(np.where(moved[:, None], target, start))) <= 1e-3*size
+        back = np.zeros(len(start), dtype=bool)
+        back[faces[turned].ravel()] = True
+        if not (back & moved).any():
+            break
+        moved &= ~back
+    return trimesh.Trimesh(np.where(moved[:, None], target, start), faces, process=False), float(moved.mean())
+
+
+def leaked_parts(mesh, labels, solid, low, spacing):
+    """Labels of bodies that should have an interior on this grid but are hollow in `solid`: the
+    exterior flood got in. A body thinner than a few cells has no interior to check."""
+    found = {}
+    normals, centres, areas = np.asarray(mesh.face_normals), np.asarray(mesh.triangles_center), np.asarray(mesh.area_faces)
+    generator = np.random.default_rng(0)
+    order = np.argsort(labels, kind='stable')
+    for members in np.split(order, np.flatnonzero(np.diff(labels[order])) + 1):
+        area = areas[members].sum()
+        if area < 50*spacing**2:
+            continue
+        piece = trimesh.Trimesh(mesh.vertices, mesh.faces[members], process=False)
+        piece.remove_unreferenced_vertices()
+        if 2*surface.closed_volume(piece)/area < 6*spacing:
+            continue
+        chosen = generator.choice(members, size=min(2000, 4*len(members)), p=areas[members]/area)
+        inside = np.zeros(len(chosen), dtype=bool)
+        # Triangle directions are not reliable in broken CAD, so look on both sides.
+        for side in (1, -1):
+            cell = np.floor((centres[chosen] + side*2.5*spacing*normals[chosen] - low)/spacing).astype(np.int64)
+            cell = np.clip(cell, 0, np.asarray(solid.shape) - 1)
+            inside |= solid[cell[:, 0], cell[:, 1], cell[:, 2]]
+        if inside.mean() < 0.25:
+            found[int(labels[members[0]])] = float(area)
+    return found
+
+
+def wrap(mesh, resolution=256, smoothing=20, target_triangles=None, close_gaps=2, labels=None, label_names=None):
     """Return `(watertight_mesh, info)` approximating `mesh` at the chosen resolution.
 
-    Raises ValueError when the result is not closed, so a failed wrap is reported as a
-    blocked geometry rather than silently meshing something unusable.
+    `labels` names the component of every triangle, for messages. Raises ValueError when the
+    result is not closed, so a failed wrap is reported as a blocked geometry rather than silently
+    meshing something unusable.
     """
     from vtkmodules.vtkCommonDataModel import vtkImageData
-    from vtkmodules.vtkCommonCore import vtkFloatArray
-    from vtkmodules.vtkFiltersCore import (vtkFlyingEdges3D, vtkWindowedSincPolyDataFilter,
-                                           vtkQuadricDecimation, vtkPolyDataConnectivityFilter)
+    from vtkmodules.vtkFiltersCore import vtkFlyingEdges3D, vtkWindowedSincPolyDataFilter
     from vtkmodules.vtkImagingMorphological import vtkImageConnectivityFilter
     from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 
@@ -100,76 +243,72 @@ def wrap(mesh, resolution=256, smoothing=20, target_triangles=250_000, close_gap
     occupied = np.zeros(tuple(shape), dtype=bool)
     samples, _ = _surface_samples(mesh, spacing)
     ijk = np.floor((samples - low) / spacing).astype(np.int64)
+    del samples
     for axis in range(3):
         np.clip(ijk[:, axis], 0, shape[axis] - 1, out=ijk[:, axis])
     occupied[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+    del ijk
 
     # Thicken the surface before flooding so gaps up to `close_gaps` voxels wide are
     # bridged; the same amount is eroded back afterwards so the wrap does not inflate.
     sealed = _dilate(occupied, close_gaps) if close_gaps else occupied
 
+    def image(values, name):
+        out = vtkImageData()
+        out.SetDimensions(*(int(n) for n in shape))
+        # A cell's value belongs to its centre, half a cell from its corner.
+        out.SetOrigin(*(float(v) for v in low + 0.5*spacing))
+        out.SetSpacing(spacing, spacing, spacing)
+        # VTK image arrays are x-fastest; numpy is x-slowest.
+        flat = numpy_to_vtk(np.ascontiguousarray(values.transpose(2, 1, 0)).ravel(), deep=True)
+        flat.SetName(name)
+        out.GetPointData().SetScalars(flat)
+        return out
+
     # Flood the empty space from the padded border. Whatever the flood cannot reach is
     # enclosed by the surface, however messy that surface is.
-    free = (~sealed).astype(np.uint8)
-    image = vtkImageData()
-    image.SetDimensions(int(shape[0]), int(shape[1]), int(shape[2]))
-    image.SetOrigin(float(low[0]), float(low[1]), float(low[2]))
-    image.SetSpacing(spacing, spacing, spacing)
-    # VTK image arrays are x-fastest; numpy is x-slowest.
-    flat = numpy_to_vtk(np.ascontiguousarray(free.transpose(2, 1, 0).ravel()), deep=True)
-    flat.SetName("free")
-    image.GetPointData().SetScalars(flat)
-
     connectivity = vtkImageConnectivityFilter()
-    connectivity.SetInputData(image)
+    connectivity.SetInputData(image((~sealed).astype(np.uint8), "free"))
     connectivity.SetScalarRange(1, 1)
     connectivity.SetExtractionModeToSeededRegions()
     connectivity.SetLabelModeToConstantValue()
     connectivity.SetLabelConstantValue(1)
-    seeds = _corner_seeds(low, high)
-    connectivity.SetSeedData(seeds)
+    connectivity.SetSeedData(_corner_seeds(low + 0.5*spacing, low + spacing*(shape - 0.5)))
     connectivity.Update()
     outside = vtk_to_numpy(connectivity.GetOutput().GetPointData().GetScalars())
-    outside = outside.reshape(int(shape[2]), int(shape[1]), int(shape[0])).transpose(2, 1, 0)
-
-    solid = outside == 0
+    solid = outside.reshape(int(shape[2]), int(shape[1]), int(shape[0])).transpose(2, 1, 0) == 0
+    del connectivity, outside, sealed
     if close_gaps:
         solid = _erode(solid, close_gaps)
     if not solid.any():
         raise ValueError("Wrapping found no enclosed volume; the surface may be a single open sheet")
-    # A wrap that leaked through a hole returns the surface shell instead of the body.
-    # Compare against the occupied shell itself: a real solid encloses far more voxels.
-    shell_voxels = int(occupied.sum())
-    solid_voxels = int(solid.sum())
-    if solid_voxels <= shell_voxels * 1.05:
+    # The flood entered a body through a hole: only its thin skin would be left. That is wrong
+    # for the model as a whole, but one open bracket must not stop an assembly.
+    labels = surface.shells(mesh) if labels is None else np.asarray(labels)
+    leaks = leaked_parts(mesh, labels, solid, low, spacing)
+    if sum(leaks.values()) > 0.2*mesh.area:
+        named = [str((label_names or {}).get(k, "")) for k in sorted(leaks, key=lambda k: -leaks[k])[:3]]
+        where = f" in {', '.join(n for n in named if n)}" if any(named) else ""
         raise ValueError(
-            "Wrapping leaked through an opening wider than the wrap resolution, so no "
-            "enclosed volume was formed. Use a finer wrap resolution or a larger gap-closing "
-            "distance, or cap the opening in Geometry.")
-    solid = solid.astype(np.float32)
-
-    volume = vtkImageData()
-    volume.SetDimensions(int(shape[0]), int(shape[1]), int(shape[2]))
-    volume.SetOrigin(float(low[0]), float(low[1]), float(low[2]))
-    volume.SetSpacing(spacing, spacing, spacing)
-    values = numpy_to_vtk(np.ascontiguousarray(solid.transpose(2, 1, 0).ravel()), deep=True,
-                          array_type=vtkFloatArray().GetDataType())
-    values.SetName("solid")
-    volume.GetPointData().SetScalars(values)
+            f"Wrapping leaked through an opening{where} wider than the wrap resolution, so no "
+            "enclosed volume was formed. Use a larger gap-closing distance or a coarser wrap, "
+            "or cap the opening in Geometry.")
 
     contour = vtkFlyingEdges3D()
-    contour.SetInputData(volume)
+    contour.SetInputData(image(solid.astype(np.uint8), "solid"))
     contour.SetValue(0, 0.5)
     contour.ComputeNormalsOff()
+    contour.ComputeGradientsOff()
+    contour.ComputeScalarsOff()
     contour.Update()
-    surface = contour.GetOutput()
-    if surface.GetNumberOfCells() == 0:
+    poly = contour.GetOutput()
+    if poly.GetNumberOfCells() == 0:
         raise ValueError("Wrapping produced an empty surface")
-
+    del solid
     if smoothing:
         # Removes the voxel staircase without pulling the surface off the geometry.
         smooth = vtkWindowedSincPolyDataFilter()
-        smooth.SetInputData(surface)
+        smooth.SetInputData(poly)
         smooth.SetNumberOfIterations(int(smoothing))
         smooth.SetPassBand(0.1)
         smooth.NonManifoldSmoothingOff()
@@ -177,51 +316,59 @@ def wrap(mesh, resolution=256, smoothing=20, target_triangles=250_000, close_gap
         smooth.BoundarySmoothingOff()
         smooth.FeatureEdgeSmoothingOff()
         smooth.Update()
-        surface = smooth.GetOutput()
+        poly = smooth.GetOutput()
+    wrapped = triangles_of(poly)
 
-    if target_triangles and surface.GetNumberOfCells() > target_triangles:
-        decimate = vtkQuadricDecimation()
-        decimate.SetInputData(surface)
-        decimate.SetTargetReduction(1 - target_triangles / surface.GetNumberOfCells())
-        decimate.Update()
-        if decimate.GetOutput().GetNumberOfCells():
-            surface = decimate.GetOutput()
+    # Every body stays (a rotor or wheel is often detached); only specks of a few cells go.
+    label = surface.shells(wrapped)
+    volumes = np.abs(np.bincount(label, np.einsum('ij,ij->i', wrapped.triangles[:, 0], np.cross(wrapped.triangles[:, 1], wrapped.triangles[:, 2]))))/6
+    specks = volumes < 8*spacing**3
+    if specks.all():
+        raise ValueError("Wrapping produced only specks; use a finer wrap resolution")
+    if specks.any():
+        wrapped.update_faces(~specks[label])
+        wrapped.remove_unreferenced_vertices()
 
-    # Keep only the largest shell: isolated specks from stray triangles are not geometry.
-    regions = vtkPolyDataConnectivityFilter()
-    regions.SetInputData(surface)
-    regions.SetExtractionModeToAllRegions()
-    regions.Update()
-    shells = regions.GetNumberOfExtractedRegions()
-    if shells > 1:
-        largest = vtkPolyDataConnectivityFilter()
-        largest.SetInputData(surface)
-        largest.SetExtractionModeToLargestRegion()
-        largest.Update()
-        surface = largest.GetOutput()
-
-    points = vtk_to_numpy(surface.GetPoints().GetData()).astype(float)
-    faces = vtk_to_numpy(surface.GetPolys().GetConnectivityArray()).reshape(-1, 3)
-    wrapped = trimesh.Trimesh(points, faces, process=True)
-    wrapped.remove_unreferenced_vertices()
-    trimesh.repair.fix_normals(wrapped, multibody=True)
-    if not wrapped.is_watertight:
+    # Enough triangles for the resolution that was asked for: the staircase needs far more.
+    target_triangles = target_triangles or int(np.clip(1.2*mesh.area/spacing**2, 250_000, 1_000_000))
+    fine = wrapped
+    if len(wrapped.faces) > target_triangles:
+        # A reduction that breaks the surface is tried once more, less far, before keeping them all.
+        for limit in (target_triangles, 4*target_triangles):
+            reduced = _quadric(fine, limit) if limit < len(fine.faces) else fine
+            if surface.boundary_loops(reduced)[1] == 0:
+                wrapped = reduced
+                break
+    # Projection moves points without merging them, so a closed surface stays closed.
+    wrapped, share = project(wrapped, mesh, PROJECTION_REACH*spacing)
+    wrapped = surface.orient(wrapped)
+    if surface.boundary_loops(wrapped)[1]:
         raise ValueError("Wrapping did not produce a closed surface; try a finer wrap resolution")
 
+    asked = float(np.max(mesh.extents))/max(int(resolution), 8)
+    detail = (f"Closed surface built on a {spacing*1000:.3g} mm grid and placed on the CAD where it is that close. "
+              "Features thinner than this are not represented and openings narrower than it are sealed.")
+    if spacing > 1.01*asked:
+        detail += f" The requested {asked*1000:.3g} mm needs more memory than is available, so a coarser grid was used."
+    if leaks:
+        named = ", ".join(str((label_names or {}).get(k, k)) for k in sorted(leaks, key=lambda k: -leaks[k])[:5])
+        detail += f" Open parts kept as thin shells: {named}."
     info = {
         "fidelity": FIDELITY,
         "wrap_resolution_m": float(spacing),
+        "requested_resolution_m": asked,
         "grid": [int(n) for n in shape],
-        "shells_found": int(shells),
+        "shells_found": int(len(volumes)),
+        "shells_dropped": int(specks.sum()),
+        "leaked_parts": [str((label_names or {}).get(k, k)) for k in leaks],
+        "on_cad_fraction": share,
         "triangles": int(len(wrapped.faces)),
         "source_triangles": int(len(mesh.faces)),
         "closed_gap_m": float(spacing * close_gaps),
         "close_gaps_voxels": int(close_gaps),
         "close_gaps_requested": requested_gaps,
         "volume_m3": float(abs(wrapped.volume)),
-        "detail": ("Closed surface approximated on a "
-                   f"{spacing*1000:.3g} mm grid. Features thinner than this are not "
-                   "represented and openings narrower than it are sealed."),
+        "detail": detail,
     }
     return wrapped, info
 
@@ -260,59 +407,10 @@ def _erode(mask, steps):
     return ~_dilate(~mask, steps)
 
 
-def _fill_labels(labels, steps=8):
-    """Spread labels into unlabelled neighbours so points just off the shell resolve."""
-    for _ in range(int(steps)):
-        empty = labels < 0
-        if not empty.any():
-            break
-        for axis in range(3):
-            for shift in (1, -1):
-                donor = np.roll(labels, shift, axis=axis)
-                # np.roll wraps; blank the wrapped face so labels cannot jump across the grid.
-                face = [slice(None)] * 3
-                face[axis] = 0 if shift > 0 else -1
-                donor[tuple(face)] = -1
-                take = empty & (donor >= 0)
-                labels[take] = donor[take]
-                empty = labels < 0
-    return labels
-
-
 def assign_groups(wrapped, source, groups, spacing=None):
-    """Carry patch identity onto the wrap.
-
-    Component selection, per-component forces and rotor patches all key off group ids, so
-    a wrap that dropped them would only be good for a single-body drag number.
-
-    Uses the same voxel grid as the wrap rather than a nearest-triangle search: a real
-    assembly has hundreds of thousands of triangles on both sides, and the brute-force
-    product of the two is not tractable (no scipy or rtree in this stack).
-    """
+    """Carry patch identity onto the wrap: each wrapped triangle takes the surface of the nearest
+    CAD triangle. Component selection, per-component forces and rotor patches all key off it."""
     groups = np.asarray(groups)
     if not len(groups) or not len(wrapped.faces):
         return np.zeros(len(wrapped.faces), dtype=np.int32)
-    if spacing is None:
-        spacing = plan(source, 256)
-    low = np.asarray(source.bounds[0], dtype=float) - spacing * 2
-    high = np.asarray(source.bounds[1], dtype=float) + spacing * 2
-    shape = np.ceil((high - low) / spacing).astype(np.int64) + 1
-    labels = np.full(tuple(shape), -1, dtype=np.int32)
-    points, triangle = _surface_samples(source, spacing)
-    ijk = np.floor((points - low) / spacing).astype(np.int64)
-    for axis in range(3):
-        np.clip(ijk[:, axis], 0, shape[axis] - 1, out=ijk[:, axis])
-    labels[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = groups[triangle]
-    _fill_labels(labels)
-
-    centers = np.asarray(wrapped.triangles_center, dtype=float)
-    cijk = np.floor((centers - low) / spacing).astype(np.int64)
-    for axis in range(3):
-        np.clip(cijk[:, axis], 0, shape[axis] - 1, out=cijk[:, axis])
-    assigned = labels[cijk[:, 0], cijk[:, 1], cijk[:, 2]]
-    if (assigned < 0).any():
-        # Anything still unresolved sits far from every source triangle; give it the
-        # largest patch rather than inventing a group.
-        values, counts = np.unique(groups, return_counts=True)
-        assigned = np.where(assigned < 0, values[int(np.argmax(counts))], assigned)
-    return assigned.astype(np.int32)
+    return groups[Nearest(source)(wrapped.triangles_center)[1]].astype(np.int32)

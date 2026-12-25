@@ -91,11 +91,14 @@ def test_sensitivity_is_parked_onto_the_primal_time():
     adjoint.discard_later_times(root, '40')
 
 
-def test_objective_history_keeps_the_cycle_before_the_rise():
-    log = '\n'.join([
-        'Time = 1', 'drag: 1.20', 'Time = 2', 'drag: 1.05', 'Time = 3', 'drag: 1.00', 'Time = 4', 'drag: 1.04',
-    ])
-    history = adjoint.objective_history(log, 'drag')
+def test_cycle_objectives_come_from_the_solver_table(tmp_path):
+    folder = tmp_path/'optimisation/objective/0'
+    folder.mkdir(parents=True)
+    # Format written by v2606; dragInstantadjS1 beside it lists every inner iteration instead.
+    (folder/'dragadjS1').write_text('#    J               JCycle          \n1    1.2     1.2     \n2    1.05  1.05\n3 1.0 1.0\n4 1.04 1.04\n')
+    (folder/'dragInstantadjS1').write_text('0.02 1.3\n0.04 1.25\n')
+    assert adjoint.cycle_objectives(tmp_path, 'lift') is None
+    history = adjoint.cycle_objectives(tmp_path, 'drag')
     assert history == [1.2, 1.05, 1.0, 1.04]
     assert adjoint.best_cycle(history) == 2
     assert adjoint.best_cycle([3.0, 2.0, 1.5]) == 2
@@ -131,3 +134,23 @@ def test_morph_enqueue_is_idempotent_and_does_not_run_a_solver():
     second = enqueue(run['id'])
     assert first['id'] == second['id'] and first['kind'] == 'optimise' and first['parent_id'] == run['id']
     assert first['status'] == 'queued'
+
+
+def test_cleaning_up_after_the_adjoint_keeps_the_initial_and_earlier_times(tmp_path):
+    for name in ('0', '20', '40', '60', '80'):
+        (tmp_path/name).mkdir(); (tmp_path/name/'p').write_text(name)
+    (tmp_path/'60'/'faceSensNormaladjS1ESI').write_text('s')
+    assert adjoint.park_sensitivity(tmp_path, '40') == ['faceSensNormaladjS1ESI']
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.isdigit()) == ['0', '20', '40']
+    (tmp_path/'60').mkdir()
+    adjoint.discard_later_times(tmp_path, '40')
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.isdigit()) == ['0', '20', '40']
+
+
+def test_a_morph_starts_from_the_solved_flow(tmp_path):
+    from gustsim.jobs import optimise
+    for folder, text in (('a/0', 'initial'), ('a/40', 'solved'), ('b/0', 'initial')):
+        (tmp_path/folder).mkdir(parents=True); (tmp_path/folder/'p').write_text(text)
+    (tmp_path/'a/40/yPlus').write_text('derived')
+    optimise.start_from_solution(tmp_path/'a', tmp_path/'b')
+    assert (tmp_path/'b/0/p').read_text() == 'solved' and not (tmp_path/'b/0/yPlus').exists()

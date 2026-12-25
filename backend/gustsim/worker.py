@@ -309,7 +309,20 @@ def process_job(job,executor=None):
         actual=set(re.findall(r'^\s*([A-Za-z][A-Za-z0-9_]*)\s*\n\s*\{',boundary,re.M))-{'FoamFile'}
         expected={b.patch for b in spec.boundaries}
         empty=re.findall(r'([A-Za-z][A-Za-z0-9_]*)\s*\{[^}]*\bnFaces\s+0\s*;',boundary,re.S)
-        boundary_ok=actual==expected and not empty
+        inspection,inspection_error={},None
+        if spec.schema_version>=2:
+            # What the mesh did with the model: leaks through openings, covered parts and lost ones.
+            from . import leak
+            try:
+                with keepalive(identifier): inspection=leak.run(root)
+            except Exception as e:
+                inspection_error=str(e)
+                db.event(identifier,{'stage':'check','level':'warning','message':'The mesh could not be compared with the model: '+inspection_error})
+        surfaces=inspection.get('surfaces') or {}
+        gone=(expected-actual)|set(empty)
+        # A part inside other parts has no faces in a correct mesh; one that vanished although the flow surrounds it was too thin for the cells.
+        covered=[n for n in gone if surfaces.get(n,{'fluid':1})['fluid']<=leak.COVERED_FRACTION] if surfaces else []
+        boundary_ok=not actual-expected and not gone-set(covered)
         from .mesh_preview import create as mesh_preview
         preview_ok=False
         try:
@@ -334,14 +347,38 @@ def process_job(job,executor=None):
         summary=workflow.mesh_evidence(root,spec,boundary_ok,preview_ok,rotation_ok)
         if empty_zones:summary['empty_zones']=empty_zones
         summary['method']=mesh_method
+        from .cadimport import leaves
+        part_names={n:p['name'] for p in leaves(json.loads((root/'geometry.json').read_text()).get('parts')) for n in p['patches']}
+        def listed(names):
+            found=sorted({part_names.get(n,n) for n in names})
+            return ', '.join(found[:8])+(f' and {len(found)-8} more' if len(found)>8 else '')
+        if covered:
+            summary['covered_surfaces']=sorted(covered)
+            for finding in summary['findings']:
+                if finding['code']=='mesh_boundaries' and boundary_ok:
+                    finding.update(status='review',detail=f"{len(covered)} surface(s) are not in the mesh because the flow does not reach them (inside other parts, or in gaps narrower than the cells): "
+                                   +listed(covered)+'. They carry no load. Leave these parts out for a simpler model.')
+        lost={n:s['lost'] for n,s in surfaces.items() if s['lost']>=leak.LOST_FRACTION and n not in covered}
+        if lost:
+            summary['lost_surfaces']=lost
+            worst=max(lost,key=lost.get)
+            summary['findings'].append({'code':'mesh_lost_surfaces','status':'review','detail':
+                f"Parts of the model are thinner than the {inspection['cell_m']*1000:.3g} mm surface cells and are partly missing from the mesh: {listed(lost)} "
+                f"(up to {lost[worst]*100:.0f} % of {part_names.get(worst,worst)}). Their loads are not reliable. Choose a finer accuracy tier or refine the surface."})
         if not boundary_ok:
-            missing=sorted(expected-actual)
+            missing=sorted(expected-actual-set(covered));empty=[n for n in empty if n not in covered]
             summary['boundary_details']={'missing':missing,'empty':empty,'unexpected':sorted(actual-expected)}
             for finding in summary['findings']:
                 if finding['code']=='mesh_boundaries':
                     finding['detail']=f'{len(missing)} surfaces disappeared and {len(empty)} have no faces. Increase local body refinement; thin geometry may be smaller than the cells. For tiny CAD face patches, prepare one surface per component and reassign conditions.'
-        mesh_pass=workflow.quality_limits(mesh_log)[0] and boundary_ok and rotation_ok
+        leaked=inspection.get('leak')
+        if inspection_error and not leak.closed(json.loads((root/'geometry.json').read_text())):
+            leaked={'status':'review','detail':'The leak check could not run; look for cells inside the body in the mesh preview. '+inspection_error,'components':[],'checked':0}
+        if leaked:summary['findings'].append({'code':'mesh_leak','status':leaked['status'],'detail':leaked['detail']});summary['leak_check']=leaked
+        leak_ok=not leaked or leaked['status']!='fail'
+        mesh_pass=workflow.quality_limits(mesh_log)[0] and boundary_ok and rotation_ok and leak_ok
         save(result={'case_available':True,'mesh_available':preview_ok,'fields_available':False,'mesh_check':'passed' if mesh_pass else 'failed','cell_count':int(cell_match.group(1)) if cell_match else None,'mesh_summary':summary})
+        if not leak_ok:raise RuntimeError(leaked['detail'])
         if not mesh_pass:raise RuntimeError('Mesh quality, boundary, or rotor-zone check failed; solving was blocked. Inspect the mesh summary and logs.')
         if not reused and cell_match:
             from .estimate import record_mesh

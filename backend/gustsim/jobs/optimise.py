@@ -5,7 +5,6 @@ exported as a new geometry revision (`fidelity: morphed`) and a verification sim
 queued from that shape. The verification is an ordinary steady run; it does not prove the
 adjoint prediction.
 """
-import io
 import json
 import math
 import shutil
@@ -43,19 +42,15 @@ def copy_case(source, target):
             shutil.copy2(src, dest)
 
 
-def merged_stl(paths):
-    import trimesh
-    meshes = []
-    for path in paths:
-        mesh = trimesh.load(path, force='mesh', process=True)
-        if len(mesh.faces):
-            meshes.append(mesh)
-    if not meshes:
-        raise ValueError('The morphing surface export has no triangles')
-    combined = meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
-    buffer = io.BytesIO()
-    combined.export(buffer, file_type='stl')
-    return buffer.getvalue()
+def start_from_solution(source, target):
+    """Begin the first cycle from the solved flow: the same fields 0 has, with their final values."""
+    latest = adjoint.latest_time_name(source)
+    if latest is None or float(latest) == 0:
+        return
+    for field in (target / '0').iterdir():
+        solved = Path(source) / latest / field.name
+        if field.is_file() and solved.is_file():
+            shutil.copy2(solved, field)
 
 
 def verification_spec(spec, revision):
@@ -104,6 +99,8 @@ def optimise_job(job, executor, root):
     spec = SimulationSpec.model_validate(parent['spec'])
     source = config.DATA / 'runs' / parent_id
     copy_case(source, root)
+    start_from_solution(source, root)
+    adjoint.write_adjoint_fields(spec, root, '0')
     adjoint.write_morph(spec, root)
     parallel = spec.solver.processes > 1
     try:
@@ -114,13 +111,11 @@ def optimise_job(job, executor, root):
             command = ['adjointOptimisationFoam']
         executor.run(job['id'], command, root, 'morph', spec.solver.timeout_minutes * 60)
         if parallel:
-            executor.run(job['id'], ['reconstructPar', '-latestTime'], root, 'morph_reconstruct', spec.solver.timeout_minutes * 60)
+            executor.run(job['id'], ['reconstructPar'], root, 'morph_reconstruct', spec.solver.timeout_minutes * 60)
     finally:
         remove_processor_dirs(root)
-    log_path = root / 'logs' / 'morph.log'
-    history = adjoint.objective_history(log_path.read_text(encoding='utf-8', errors='replace'), spec.design.objective) if log_path.is_file() else []
+    history = adjoint.cycle_objectives(root, spec.design.objective) or []
     kept = adjoint.best_cycle(history)
-    surfaces = adjoint.morph_surfaces(root)
     record = {
         'schema': 'gustsim.morph/1', 'run_id': job['id'], 'status': 'completed', 'objective': spec.design.objective,
         'turbulence': adjoint.turbulence_treatment(spec), 'history': history, 'kept_cycle': kept,
@@ -130,12 +125,15 @@ def optimise_job(job, executor, root):
                         'geometry revision. The verification simulation is a separate steady run and is not an experimental acceptance.'),
     }
     message = 'Morphing finished'
-    if kept is None or kept >= len(surfaces):
-        message = 'Morphing finished but no surface was exported for the kept cycle, so no verification run was queued'
+    if kept is None:
+        message = 'Morphing finished but the solver recorded no objective, so no verification run was queued'
         record['status'] = 'unavailable'
+    elif kept == 0:
+        # The first cycle evaluates the shape the morph started from.
+        message = 'No cycle improved the objective, so the starting shape is kept and nothing was queued'
     else:
         try:
-            content = merged_stl(surfaces[kept][1])
+            content = adjoint.cycle_surface(root, kept + 1, adjoint.objective_patches(spec))
             revision = geometry.adopt_surface(spec.geometry_id, 'morphed-surface.stl', content, 'morphed', {
                 'operation': 'adjoint_morph', 'parent_run': parent_id, 'kept_cycle': kept,
                 'objective': spec.design.objective, 'max_displacement_m': min(box.max_displacement_m for box in spec.elements.design_boxes)})

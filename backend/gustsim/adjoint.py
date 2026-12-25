@@ -21,7 +21,6 @@ from pathlib import Path
 from . import foam
 
 SENSITIVITY_SUFFIX = 'gustsim'
-OBJECTIVE_LINE = re.compile(r'\b(drag|lift)\b\s*[:=]\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)')
 
 
 def objective_patches(spec):
@@ -217,13 +216,6 @@ def dynamic_mesh_dict(spec):
     return 'solver volumetricBSplinesMotionSolver;\n\nvolumetricBSplinesMotionSolverCoeffs\n{\n' + '\n'.join(blocks) + '\n}\n'
 
 
-def morph_surface_function(patches):
-    names = patch_list(patches)
-    return (f'\nmorphSurface {{ type surfaces; libs (sampling); writeControl timeStep; writeInterval 1; '
-            f'surfaceFormat stl; fields (); surfaces {{ model {{ type patch; patches ({names}); '
-            f'interpolate false; triangulate true; }} }} errors warn; }}')
-
-
 def extend_numerics(folder):
     """Add adjoint discretisation the primal solve does not use. Called after the primal has finished."""
     schemes = folder / 'system' / 'fvSchemes'
@@ -333,7 +325,9 @@ def write_morph(spec, folder):
     text = re.sub(r'application\s+\w+;', 'application adjointOptimisationFoam;', text, count=1)
     text = re.sub(r'startFrom\s+\w+;', 'startFrom startTime;', text, count=1)
     text = re.sub(r'endTime\s+[^;]+;', f'endTime {spec.design.cycles:g};', text, count=1)
-    text = text.replace('functions {', 'functions {' + morph_surface_function(patches), 1)
+    # adjointOptimisationFoam runs no function objects; the moved mesh written after every cycle is
+    # what a cycle's surface is read from. Iterations inside a cycle are sub-steps and write nothing.
+    text = re.sub(r'writeInterval\s+[^;]+;', 'writeInterval 1;', text, count=1)
     control.write_text(text, encoding='utf-8', newline='\n')
     stop = folder / 'gustsim.stop'
     if stop.is_file():
@@ -355,9 +349,9 @@ def discard_later_times(case, primal_name):
         return
     case = Path(case)
     for time_dir in list(case.iterdir()):
-        if time_dir.is_dir() and _is_time(time_dir.name) and time_dir.name != primal_name:
-            if float(time_dir.name) != float(primal_name):
-                shutil.rmtree(time_dir, ignore_errors=True)
+        # Only later times: 0 holds the initial fields the case (and the morph) starts from.
+        if time_dir.is_dir() and _is_time(time_dir.name) and float(time_dir.name) > float(primal_name):
+            shutil.rmtree(time_dir, ignore_errors=True)
 
 
 def solver_tables(case):
@@ -407,41 +401,18 @@ def park_sensitivity(case, primal_name):
     if not primal.is_dir():
         raise RuntimeError(f'Primal time {primal_name} is missing; the adjoint output was left untouched')
     for time_dir in list(case.iterdir()):
-        if not time_dir.is_dir() or not _is_time(time_dir.name) or time_dir.name == primal_name:
+        if not time_dir.is_dir() or not _is_time(time_dir.name) or float(time_dir.name) <= float(primal_name):
             continue
         for field in time_dir.iterdir():
             if field.is_file() and ('Sens' in field.name or SENSITIVITY_SUFFIX in field.name):
                 shutil.copy2(field, primal / field.name)
                 copied.append(field.name)
-        if float(time_dir.name) != float(primal_name):
-            shutil.rmtree(time_dir)
+        shutil.rmtree(time_dir)
     # A field written into the primal time directly is kept too.
     for field in primal.iterdir():
         if field.is_file() and ('Sens' in field.name or SENSITIVITY_SUFFIX in field.name):
             copied.append(field.name)
     return sorted(set(copied))
-
-
-def objective_history(log_text, name):
-    """Objective value at the end of each `Time =` block. The last match in the block wins."""
-    values = []
-    current = None
-    seen_time = False
-    for line in log_text.splitlines():
-        if line.startswith('Time ='):
-            seen_time = True
-            if current is not None:
-                values.append(current)
-            current = None
-            continue
-        match = OBJECTIVE_LINE.search(line)
-        if match and match.group(1).lower() == name.lower():
-            current = float(match.group(2))
-    if current is not None:
-        values.append(current)
-    if not seen_time:
-        values = [float(match.group(2)) for match in OBJECTIVE_LINE.finditer(log_text) if match.group(1).lower() == name.lower()]
-    return values
 
 
 def best_cycle(values):
@@ -460,19 +431,67 @@ def best_cycle(values):
     return best
 
 
-def morph_surfaces(case):
-    """(time, stl paths) written by the morphSurface function object, in time order."""
-    root = Path(case) / 'postProcessing' / 'morphSurface'
-    found = []
-    if not root.is_dir():
-        return found
-    for time_dir in root.iterdir():
-        if not time_dir.is_dir() or not _is_time(time_dir.name):
-            continue
-        stls = sorted(time_dir.rglob('*.stl'))
-        if stls:
-            found.append((float(time_dir.name), stls))
-    return sorted(found, key=lambda item: item[0])
+def cycle_objectives(case, name):
+    """Objective after each design cycle, from the solver's own table (cycle, J, JCycle), or None."""
+    tables = sorted((Path(case) / 'optimisation' / 'objective').glob(f'*/{name}adjS1'))
+    if not tables:
+        return None
+    rows = [line.split() for line in tables[-1].read_text(encoding='utf-8', errors='replace').splitlines() if line.strip() and not line.startswith('#')]
+    return [float(row[1]) for row in rows if len(row) > 1]
+
+
+def cycle_surface(case, cycle, patches):
+    """STL bytes of the model walls in the mesh of a design cycle (1 is the starting shape)."""
+    import numpy as np
+    import trimesh
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    from vtkmodules.vtkCommonDataModel import vtkPolyData
+    from vtkmodules.vtkFiltersCore import vtkAppendPolyData, vtkTriangleFilter
+    from vtkmodules.vtkFiltersGeometry import vtkGeometryFilter
+    from vtkmodules.vtkIOGeometry import vtkOpenFOAMReader
+    folder = Path(case) / str(cycle)
+    if cycle > 1 and not (folder / 'polyMesh' / 'points').is_file():
+        raise ValueError(f'The solver wrote no mesh for cycle {cycle}')
+    reader = vtkOpenFOAMReader()
+    reader.SetFileName(str(Path(case) / 'gustsim.foam'))
+    reader.SetSkipZeroTime(False)
+    reader.UpdateInformation()
+    reader.DisableAllCellArrays()
+    reader.DisableAllPatchArrays()
+    for name in patches:
+        reader.SetPatchArrayStatus('patch/' + name, 1)
+        reader.SetPatchArrayStatus(name, 1)
+    reader.UpdateTimeStep(float(cycle))
+    joined = vtkAppendPolyData()
+    def walk(block, name=''):
+        if block is None:
+            return
+        if hasattr(block, 'GetNumberOfBlocks'):
+            for index in range(block.GetNumberOfBlocks()):
+                info = block.GetMetaData(index)
+                walk(block.GetBlock(index), info.Get(block.NAME()) if info is not None and info.Has(block.NAME()) else '')
+        elif name in patches:
+            surface = vtkGeometryFilter()
+            surface.SetInputData(block)
+            surface.Update()
+            copy = vtkPolyData()
+            copy.ShallowCopy(surface.GetOutput())
+            joined.AddInputData(copy)
+    walk(reader.GetOutput())
+    if not joined.GetNumberOfInputConnections(0):
+        raise ValueError('The morphed mesh has no model walls')
+    triangles = vtkTriangleFilter()
+    triangles.SetInputConnection(joined.GetOutputPort())
+    triangles.Update()
+    out = triangles.GetOutput()
+    mesh = trimesh.Trimesh(vtk_to_numpy(out.GetPoints().GetData()).astype(float),
+                           vtk_to_numpy(out.GetPolys().GetData()).reshape(-1, 4)[:, 1:], process=True)
+    # Patch faces point out of the fluid, into the body.
+    if mesh.is_watertight and mesh.volume < 0:
+        mesh.invert()
+    if not len(mesh.faces) or not np.isfinite(mesh.vertices).all():
+        raise ValueError('The morphed surface has no usable triangles')
+    return mesh.export(file_type='stl')
 
 
 def summarise(faces, spec, adjoint_run=None):

@@ -3,13 +3,17 @@ import hashlib
 import io
 import json
 import math
+import shutil
 from pathlib import Path
 import numpy as np
 import trimesh
-from . import config, db
+from . import config, db, surface
 from .models import Prepare, Primitive
+from .surface import boundary_loops, connected_groups, diagnose  # noqa: F401 (part of this module's interface)
 
 UNITS = {"m": 1.0, "mm": 0.001, "cm": 0.01, "in": 0.0254}
+IMPORT_SUFFIXES = {".stl": "stl", ".obj": "obj", ".ply": "ply", ".gltf": "gltf", ".glb": "glb",
+                   ".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges"}
 
 def revision_path(identifier):
     if len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
@@ -94,78 +98,58 @@ def _radical_inverse(n, base):
     return result
 
 
-def connected_groups(mesh, angle=35):
-    parent = np.arange(len(mesh.faces))
-    def root(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-    if len(mesh.face_adjacency):
-        for (a, b), theta in zip(mesh.face_adjacency, mesh.face_adjacency_angles):
-            if theta < math.radians(angle):
-                parent[root(int(a))] = root(int(b))
-    roots = np.array([root(i) for i in range(len(parent))])
-    _, labels = np.unique(roots, return_inverse=True)
-    return labels
+def load_detail(identifier):
+    """The CAD face number of every triangle, when the revision groups its surfaces by component."""
+    with np.load(revision_path(identifier) / "mesh.npz", allow_pickle=False) as a:
+        return a["detail"].copy() if "detail" in a.files else None
 
-def boundary_loops(mesh):
-    edges = mesh.edges_sorted
-    unique, counts = np.unique(edges, axis=0, return_counts=True)
-    opened = unique[counts == 1]
-    neighbors = {}
-    for a,b in opened:
-        neighbors.setdefault(int(a), []).append(int(b))
-        neighbors.setdefault(int(b), []).append(int(a))
-    loops, seen = [], set()
-    for start in neighbors:
-        if start in seen or len(neighbors[start]) != 2:
-            continue
-        chain, cur, prev = [], start, None
-        while cur not in seen and len(neighbors.get(cur, [])) == 2:
-            seen.add(cur)
-            chain.append(cur)
-            nxt = [v for v in neighbors[cur] if v != prev][0]
-            prev, cur = cur, nxt
-        if cur == start and len(chain) >= 3:
-            points = mesh.vertices[chain]
-            _, _, vt = np.linalg.svd(points - points.mean(axis=0))
-            error = float(np.max(np.abs((points-points.mean(axis=0)) @ vt[-1])))
-            loops.append({"id": len(loops), "vertices": chain, "center": points.mean(axis=0).tolist(),
-                          "normal": vt[-1].tolist(), "planar": error < max(mesh.scale, 1e-12)*1e-5})
-    return loops, int(len(opened)), int(np.sum(counts > 2))
 
-def diagnose(mesh):
-    loops, open_edges, nonmanifold = boundary_loops(mesh)
-    duplicates = len(mesh.faces) - len(np.unique(np.sort(mesh.faces, axis=1), axis=0))
-    return {"watertight": bool(mesh.is_watertight), "winding_consistent": bool(mesh.is_winding_consistent),
-            "open_edges": open_edges, "nonmanifold_edges": nonmanifold, "duplicate_faces": duplicates,
-            "degenerate_faces": int(np.sum(mesh.area_faces < max(mesh.scale, 1e-12)**2*1e-14)),
-            "small_faces": int(np.sum(mesh.area_faces < max(mesh.scale, 1e-12)**2*1e-8)),
-            "components": int(len(np.unique(connected_groups(mesh, 179.999)))),
-            "self_intersections": "not_evaluated", "open_loops": loops,
-            "volume_m3": abs(float(mesh.volume)) if mesh.is_watertight else None}
+def file_digest(content):
+    digest = hashlib.sha256()
+    if isinstance(content, (str, Path)):
+        with open(content, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+    else:
+        digest.update(content)
+    return digest.hexdigest()
 
-def save(mesh, groups, names, filename, parent=None, operations=None, source=None, confirmed=False, extra=None):
+
+def save(mesh, groups, names, filename, parent=None, operations=None, source=None, confirmed=False, extra=None, detail=None):
+    """Store a new revision. `source` is the original file, as bytes or as a path to copy."""
     if not len(mesh.faces) or not np.isfinite(mesh.vertices).all():
         raise ValueError("The geometry contains no usable triangles or non-finite coordinates")
-    if len(mesh.faces) > 2_000_000:
-        raise ValueError("Geometry exceeds the two-million-triangle import limit; simplify or tessellate more coarsely")
+    if len(mesh.faces) > config.MAX_TRIANGLES:
+        raise ValueError(f"Geometry exceeds the limit of {config.MAX_TRIANGLES:,} triangles; simplify or tessellate more coarsely")
     identifier = db.uid()
     folder = revision_path(identifier)
     folder.mkdir(parents=True)
     groups = np.asarray(groups, dtype=np.int32)
-    np.savez_compressed(folder / "mesh.npz", vertices=mesh.vertices, faces=mesh.faces, groups=groups)
+    arrays = {"vertices": mesh.vertices, "faces": mesh.faces, "groups": groups}
+    if detail is not None:
+        arrays["detail"] = np.asarray(detail, dtype=np.int32)
+    np.savez_compressed(folder / "mesh.npz", **arrays)
     mesh.export(folder / "preview.stl")
     if source is not None:
-        (folder / ("source" + Path(filename).suffix.lower())).write_bytes(source)
+        kept = folder / ("source" + Path(filename).suffix.lower())
+        if isinstance(source, (str, Path)):
+            shutil.copyfile(source, kept)
+        else:
+            kept.write_bytes(source)
     digest = hashlib.sha256(mesh.vertices.tobytes()+mesh.faces.tobytes()+groups.tobytes()).hexdigest()
+    counts = np.bincount(groups)
     meta = {"id": identifier, "parent_id": parent, "filename": filename, "sha256": digest,
-            "source_sha256": hashlib.sha256(source).hexdigest() if source is not None else (db.geometry(parent).get("source_sha256") if parent else None),
+            "source_sha256": file_digest(source) if source is not None else (db.geometry(parent).get("source_sha256") if parent else None),
             "units": "m", "units_confirmed": confirmed, "bounds": mesh.bounds.tolist(),
             "dimensions": mesh.extents.tolist(), "triangles": len(mesh.faces), "vertices": len(mesh.vertices),
-            "patches": [{"name": names[int(g)], "group": int(g), "triangles": int(np.sum(groups == g))} for g in np.unique(groups)],
+            "patches": [{"name": names[int(g)], "group": int(g), "triangles": int(counts[g])} for g in np.flatnonzero(counts)],
             "operations": operations or [], "diagnostics": diagnose(mesh), **(extra or {})}
+    for opening in meta["diagnostics"].get("openings", []):
+        # Name the surfaces around each opening, so the interface can show whose it is.
+        touching = np.unique(groups[(mesh.faces == opening.pop("vertex")).any(axis=1)])
+        opening["patches"] = [names[int(g)] for g in touching]
+    if detail is not None:
+        meta["cad_faces_available"] = True
     (folder / "metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return db.save_geometry(meta)
 
@@ -208,85 +192,20 @@ def unit_hint(extent_m, units):
                       + (f'; it is {raw*UNITS[suggest]:.3g} m in {suggest}.' if suggest else '.')}
 
 
+def import_file(filename, content, units="auto", deflection="auto", **options):
+    """Import any supported CAD or mesh format into an immutable revision (see cadimport.py)."""
+    from .cadimport import import_file as run
+    return run(filename, content, units, deflection, **options)
+
+
 def import_stl(filename, content, units):
-    try:
-        mesh = trimesh.load(io.BytesIO(content), file_type="stl", force="mesh", process=True)
-    except Exception as e:
-        raise ValueError("Cannot read STL: " + str(e)) from e
-    mesh.apply_scale(UNITS[units])
-    groups = connected_groups(mesh)
-    return save(mesh, groups, {int(g): f"surface_{g}" for g in np.unique(groups)}, filename,
-                operations=[{"import_units": units}], source=content, confirmed=True,
-                extra={"unit_hint": unit_hint(mesh.extents.max(), units) if mesh.extents is not None else None})
-
-IMPORT_SUFFIXES = {".stl": "stl", ".obj": "obj", ".gltf": "gltf", ".glb": "glb", ".step": "step", ".stp": "step", ".iges": "iges", ".igs": "iges"}
+    from .cadimport import import_stl as run
+    return run(filename, content, units)
 
 
-def import_file(filename, content, units="mm", deflection="auto"):
-    """Import any supported CAD or mesh format into an immutable revision."""
-    kind = IMPORT_SUFFIXES.get(Path(filename).suffix.lower())
-    if kind is None:
-        raise ValueError("Supported formats: STEP, IGES, STL, OBJ and glTF/GLB")
-    if kind == "stl":
-        return import_stl(filename, content, units)
-    if kind in ("obj", "gltf", "glb"):
-        return import_scene(filename, content, units, kind)
-    return import_step(filename, content, deflection=deflection, reader=kind)
-
-
-def import_scene(filename, content, units, file_type):
-    """OBJ and glTF scenes: each scene node becomes a component, like a STEP instance, so
-    part selection, wheel detection and per-part forces work the same way."""
-    try:
-        scene = trimesh.load(io.BytesIO(content), file_type=file_type, force="scene", process=True)
-    except Exception as e:
-        raise ValueError(f"Cannot read {file_type.upper()}: {e}") from e
-    scale = UNITS[units]
-    meshes, groups, names, parts = [], [], {}, []
-    group = 0
-    for index, node in enumerate(sorted(scene.graph.nodes_geometry)):
-        transform, geometry_name = scene.graph[node]
-        source = scene.geometry.get(geometry_name)
-        if not isinstance(source, trimesh.Trimesh) or not len(source.faces):
-            continue
-        part = source.copy()
-        part.apply_transform(transform)
-        part.apply_scale(scale)
-        instance = "component_" + hashlib.sha256(f"{index}:{node}".encode()).hexdigest()[:16]
-        local = connected_groups(part)
-        patches = []
-        for g in np.unique(local):
-            names[group + int(g)] = f"{instance}_surface_{int(g)}"
-            patches.append(names[group + int(g)])
-        meshes.append(part)
-        groups.extend((local + group).tolist())
-        group += int(local.max()) + 1
-        placement = (np.asarray(transform, dtype=float)[:3]).tolist()
-        for row in placement:
-            row[3] *= scale
-        parts.append({"id": instance, "parent_id": None, "name": str(node), "patches": patches,
-                      "assembly_path": [index + 1], "placement": placement})
-    if not meshes:
-        raise ValueError(f"{file_type.upper()} contains no triangle meshes")
-    mesh = trimesh.util.concatenate(meshes)
-    return save(mesh, np.asarray(groups), names, filename, source=content, confirmed=True,
-                operations=[{"import": file_type.upper(), "import_units": units}],
-                extra={"parts": parts, "component_schema_version": 1, "unit_hint": unit_hint(mesh.extents.max(), units)})
-
-
-def tessellation_deflection(shape, setting="auto"):
-    """Linear deflection in millimetres. 'auto' scales with the part: 0.1% of its bounding
-    diagonal, clamped to 0.05-2 mm, so a bolt is not faceted and a car is not oversampled."""
-    if setting != "auto":
-        return float(setting)
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-    box = Bnd_Box()
-    BRepBndLib.Add_s(shape, box)
-    if box.IsVoid():
-        return 0.25
-    diagonal = math.sqrt(box.SquareExtent())
-    return float(min(max(1e-3 * diagonal, 0.05), 2.0))
+def import_step(filename, content, deflection="auto", reader="step"):
+    from .cadimport import import_step as run
+    return run(filename, content, deflection, reader)
 
 
 def export_revision(identifier, fmt):
@@ -299,8 +218,11 @@ def export_revision(identifier, fmt):
     target.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "glb":
         scene = trimesh.Scene()
+        from .cadimport import Y_UP_TO_Z_UP
+        to_gltf = np.linalg.inv(Y_UP_TO_Z_UP)  # glTF is defined with Y up
         for patch in meta["patches"]:
             part = mesh.submesh([np.flatnonzero(groups == patch["group"])], append=True)
+            part.apply_transform(to_gltf)
             scene.add_geometry(part, node_name=patch["name"], geom_name=patch["name"])
         data = scene.export(file_type="glb")
     else:
@@ -308,117 +230,6 @@ def export_revision(identifier, fmt):
     target.write_bytes(data if isinstance(data, bytes) else data.encode())
     return target
 
-
-def import_step(filename, content, deflection="auto", reader="step"):
-    try:
-        from OCP.STEPCAFControl import STEPCAFControl_Reader
-        from OCP.IGESCAFControl import IGESCAFControl_Reader
-        from OCP.TDocStd import TDocStd_Document
-        from OCP.TCollection import TCollection_ExtendedString
-        from OCP.XCAFDoc import XCAFDoc_DocumentTool
-        from OCP.TDF import TDF_LabelSequence, TDF_Label
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
-        from OCP.TopoDS import TopoDS
-        from OCP.TopLoc import TopLoc_Location
-        from OCP.BRep import BRep_Tool
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
-        from OCP.BRepCheck import BRepCheck_Analyzer
-        from OCP.IFSelect import IFSelect_RetDone
-        from OCP.Interface import Interface_Static
-        from OCP.TDataStd import TDataStd_Name
-    except ImportError as e:
-        raise ValueError("STEP and IGES import require the CAD extra: pip install '.[cad]'") from e
-    import tempfile
-    label_kind = "IGES" if reader == "iges" else "STEP"
-    deflections = []
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / ("source.igs" if reader == "iges" else "source.step")
-        path.write_bytes(content)
-        reader = IGESCAFControl_Reader() if reader == "iges" else STEPCAFControl_Reader()
-        # OCCT exchange target is explicitly millimetres; normalize to metres below.
-        Interface_Static.SetCVal_s("xstep.cascade.unit", "MM")
-        doc = TDocStd_Document(TCollection_ExtendedString("GustSim"))
-        if reader.ReadFile(str(path)) != IFSelect_RetDone or not reader.Transfer(doc):
-            raise ValueError(f"Open CASCADE could not transfer this {label_kind} file")
-        tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
-        labels = TDF_LabelSequence()
-        tool.GetFreeShapes(labels)
-        vertices, faces, groups, names, parts, validity = [], [], [], {}, [], []
-        component_meshes, component_groups = [], []
-        group = 0
-
-        def label_name(label, fallback):
-            name_attr = TDataStd_Name()
-            return name_attr.Get().ToExtString() if label.FindAttribute(TDataStd_Name.GetID_s(), name_attr) else fallback
-
-        def visit(label, parent_id, path, placement, depth=0):
-            nonlocal group
-            if depth > 64:
-                raise ValueError('STEP assembly nesting exceeds 64 levels')
-            definition = label
-            local = tool.GetLocation_s(label)
-            if tool.IsReference_s(label):
-                definition = TDF_Label()
-                if not tool.GetReferredShape_s(label, definition):
-                    raise ValueError('STEP component reference could not be resolved')
-            world = placement.Multiplied(local)
-            transform = world.Transformation()
-            instance_id = 'component_' + hashlib.sha256('.'.join(map(str,path)).encode()).hexdigest()[:16]
-            part_name = label_name(label, label_name(definition, instance_id))
-            node = {'id': instance_id, 'parent_id': parent_id, 'name': part_name, 'patches': [], 'assembly_path':path,
-                    'placement': [[transform.Value(i,j) for j in range(1,5)] for i in range(1,4)]}
-            # Translation in metadata follows the same SI convention as vertices.
-            for row in node['placement']: row[3] /= 1000
-            parts.append(node)
-            children = TDF_LabelSequence()
-            if tool.IsAssembly_s(definition) and tool.GetComponents_s(definition, children):
-                for child in range(1, children.Length()+1):
-                    visit(children.Value(child), instance_id, path+[child], world, depth+1)
-                node['patches'] = [p for n in parts if n['parent_id'] == instance_id for p in n['patches']]
-                return
-            shape = tool.GetShape_s(definition).Located(TopLoc_Location())
-            validity.append(bool(BRepCheck_Analyzer(shape).IsValid()))
-            linear = tessellation_deflection(shape, deflection)
-            deflections.append(linear)
-            BRepMesh_IncrementalMesh(shape, linear, False, 0.35, True).Perform()
-            explorer = TopExp_Explorer(shape, TopAbs_FACE)
-            vertices, faces, groups = [], [], []
-            part_patches = []
-            while explorer.More():
-                face = TopoDS.Face_s(explorer.Current())
-                loc = TopLoc_Location()
-                tri = BRep_Tool.Triangulation_s(face, loc)
-                if tri is not None:
-                    offset = len(vertices)
-                    for n in range(1, tri.NbNodes()+1):
-                        p = tri.Node(n).Transformed(world.Multiplied(loc).Transformation())
-                        vertices.append([p.X()/1000, p.Y()/1000, p.Z()/1000])
-                    for n in range(1, tri.NbTriangles()+1):
-                        ids = list(tri.Triangle(n).Get())
-                        if face.Orientation() == TopAbs_REVERSED:
-                            ids.reverse()
-                        faces.append([offset+j-1 for j in ids])
-                        groups.append(group)
-                    names[group] = f"{instance_id}_face_{group}"
-                    part_patches.append(names[group])
-                    group += 1
-                explorer.Next()
-            node['patches'] = part_patches
-            if faces:
-                part_mesh = trimesh.Trimesh(vertices, faces, process=False)
-                part_mesh.merge_vertices()
-                component_meshes.append(part_mesh)
-                component_groups.extend(groups)
-        for i in range(1, labels.Length()+1):
-            visit(labels.Value(i), None, [i], TopLoc_Location())
-        if not component_meshes: raise ValueError(f'{label_kind} contains no triangulatable component bodies')
-        mesh = trimesh.util.concatenate(component_meshes)
-        groups = component_groups
-        return save(mesh, groups, names, filename, source=content, confirmed=True,
-                    operations=[{"import": label_kind, "target_units": "m",
-                                 "linear_deflection_mm": [min(deflections), max(deflections)] if deflections else None}],
-                    extra={"parts": parts, "cad_valid": all(validity), 'component_schema_version': 1})
 
 def cap(mesh, indices):
     """Triangulate a planar opening with VTK, including concave polygons."""
@@ -443,38 +254,197 @@ def cap(mesh, indices):
         raise ValueError("Opening could not be triangulated")
     return np.asarray(indices)[cells]
 
-def prepare(identifier, request: Prepare):
+def component_masks(meta, groups, names):
+    """(name, triangle mask) of every component that has surfaces, then of whatever is left."""
+    from .cadimport import leaves
+    owner = np.full(int(groups.max()) + 1 if len(groups) else 1, -1)
+    group_of, listed = {n: g for g, n in names.items()}, leaves(meta.get('parts'))
+    for index, part in enumerate(listed):
+        for patch in part['patches']:
+            if group_of.get(patch, len(owner)) < len(owner) and owner[group_of[patch]] < 0:
+                owner[group_of[patch]] = index
+    label = owner[groups]
+    order = np.argsort(label, kind='stable')
+    for members in np.split(order, np.flatnonzero(np.diff(label[order])) + 1) if len(order) else []:
+        index = int(label[members[0]])
+        yield (listed[index]['name'] if index >= 0 else meta.get('filename', 'geometry')), members
+
+
+def rebuild(mesh, meta, groups, names, change):
+    """Apply `change(piece) -> (piece, source triangle of each triangle)` component by component:
+    vertices are never joined across components, including touching bodies."""
+    pieces, sources = [], []
+    for name, members in component_masks(meta, groups, names):
+        piece = trimesh.Trimesh(mesh.vertices, np.asarray(mesh.faces)[members], process=False)
+        piece.remove_unreferenced_vertices()
+        piece, source = change(name, piece)
+        if len(piece.faces):
+            pieces.append(piece)
+            sources.append(members[source])
+    if not pieces:
+        raise ValueError("No usable triangles are left after cleaning")
+    return trimesh.util.concatenate(pieces), np.concatenate(sources)
+
+
+def tidy(name, piece):
+    """Remove triangles that carry no geometry and point every body outwards."""
+    piece, index, _ = surface.clean(piece, np.arange(len(piece.faces)))
+    repeated = surface.repeated_faces(piece.faces, len(piece.vertices))
+    piece.update_faces(~repeated)
+    piece.remove_unreferenced_vertices()
+    return surface.orient(piece), index[~repeated]
+
+
+def sew_open_edges(steps):
+    """Join hairline gaps (surfaces that meet but were not connected), gentlest tolerance first."""
+    def change(name, piece):
+        everything = np.arange(len(piece.faces))
+        before = surface.boundary_loops(piece)[1]
+        if not before:
+            return piece, everything
+        sewn = piece
+        for fraction in (1e-5, 1e-4, 1e-3):
+            sewn = surface.sew(sewn, fraction*float(np.linalg.norm(piece.extents))) or sewn
+        if sewn is piece:
+            return piece, everything
+        sewn, index, _ = surface.clean(sewn, everything)
+        after = surface.boundary_loops(sewn)[1]
+        steps.append({'step': 'sew', 'component': name, 'open_edges': [before, after]})
+        return surface.orient(sewn), index
+    return change
+
+
+def cap_flat_openings(steps):
+    """Close missing flat faces (a lid, the end of a tube) exactly, so the CAD stays as it is."""
+    def change(name, piece):
+        everything = np.arange(len(piece.faces))
+        loops, before, folded = surface.boundary_loops(piece)
+        flat = [l for l in loops if l["planar"]]
+        # Rings (a tube wall without its end) need an annulus; two lids would close the bore as well.
+        def nested(a, b):
+            offset = np.subtract(b["center"], a["center"])
+            return (abs(np.dot(a["normal"], b["normal"])) > 0.999 and abs(np.dot(offset, a["normal"])) < 1e-3*max(a["size_m"], b["size_m"])
+                    and np.linalg.norm(offset) < 0.5*max(a["size_m"], b["size_m"]))
+        flat = [l for l in flat if not any(nested(l, other) for other in loops if other is not l)]
+        if not flat:
+            return piece, everything
+        faces, source = [piece.faces], [everything]
+        for loop in flat:
+            try:
+                lid = cap(piece, loop["vertices"])
+            except ValueError:
+                continue
+            edge = np.isin(piece.faces, loop["vertices"]).sum(axis=1) >= 2
+            faces.append(lid)
+            source.append(np.full(len(lid), int(np.flatnonzero(edge)[0])))
+        closed = trimesh.Trimesh(piece.vertices, np.concatenate(faces), process=False)
+        _, after, now_folded = surface.boundary_loops(closed)
+        if after >= before or now_folded > folded:
+            return piece, everything
+        steps.append({'step': 'cap', 'component': name, 'openings': len(faces) - 1, 'open_edges': [before, after]})
+        return surface.orient(closed), np.concatenate(source)
+    return change
+
+
+def closing_cells(piece, resolution, minimum):
+    """Gap-closing distance, in wrap cells, that bridges the widest opening of a surface."""
+    width = max((o['width_m'] for o in surface.openings(piece)), default=0.0)
+    return width, int(np.clip(np.ceil(width/(2*float(max(piece.extents))/resolution)) + 1, minimum, max(1, resolution//8)))
+
+
+def wrap_open_components(request, steps, wrapped):
+    """Rebuild only the components that are still open, so the others keep their exact CAD."""
+    from . import wrap as wrapping
+    def change(name, piece):
+        everything = np.arange(len(piece.faces))
+        opened = surface.boundary_loops(piece)[1]
+        if not opened and piece.is_winding_consistent:
+            return piece, everything
+        width, gaps = closing_cells(piece, request.wrap_resolution, request.wrap_close_gaps)
+        try:
+            closed, info = wrapping.wrap(piece, resolution=request.wrap_resolution, close_gaps=gaps, target_triangles=max(20_000, min(4*len(piece.faces), 250_000)))
+        except ValueError as e:
+            steps.append({'step': 'wrap_component', 'component': name, 'failed': str(e)})
+            return piece, everything
+        steps.append({'step': 'wrap_component', 'component': name, 'open_edges': [opened, 0], 'widest_opening_m': width})
+        wrapped.append({'component': name, **info})
+        return closed, wrapping.Nearest(piece)(closed.triangles_center)[1]
+    return change
+
+
+def fix_automatically(meta, mesh, groups, names, request):
+    """Clean, sew, cap flat openings, rebuild the components that are still open, and wrap the whole model only when
+    that is not enough. Returns (mesh, source triangle of each triangle, request with the full wrap
+    switched on if it is needed, steps, rebuilt components)."""
+    wrapped = []
+    steps, total = [], len(mesh.faces)
+    mesh, source = rebuild(mesh, meta, groups, names, tidy)
+    steps.append({'step': 'clean', 'removed_triangles': total - len(mesh.faces)})
+    if surface.boundary_loops(mesh)[1]:
+        mesh, index = rebuild(mesh, meta, groups[source], names, sew_open_edges(steps))
+        source = source[index]
+    if surface.boundary_loops(mesh)[1]:
+        mesh, index = rebuild(mesh, meta, groups[source], names, cap_flat_openings(steps))
+        source = source[index]
+    if surface.boundary_loops(mesh)[1] or not mesh.is_winding_consistent:
+        mesh, index = rebuild(mesh, meta, groups[source], names, wrap_open_components(request, steps, wrapped))
+        source = source[index]
+    after = diagnose(mesh)
+    steps.append({'step': 'check', 'open_edges': after['open_edges'], 'openings': after['opening_count'],
+                  'nonmanifold_edges': after['nonmanifold_edges'], 'winding_consistent': after['winding_consistent']})
+    if after['open_edges'] or not after['winding_consistent']:
+        width, gaps = closing_cells(mesh, request.wrap_resolution, request.wrap_close_gaps)
+        request = request.model_copy(update={'wrap': True, 'wrap_close_gaps': gaps})
+        steps.append({'step': 'wrap', 'reason': f"{after['opening_count']} opening(s), the widest {width*1000:.3g} mm" if after['open_edges']
+                      else 'the surface directions contradict each other'})
+    return mesh, source, request, steps, wrapped
+
+
+def prepare(identifier, request: Prepare, progress=lambda message, fraction=None: None):
     meta = db.geometry(identifier)
     mesh, groups = load(identifier)
+    detail = load_detail(identifier)
     names = {p["group"]: p["name"] for p in meta["patches"]}
+    original_groups, extra_steps, rebuilt = groups, None, []
+    # `kept` follows every triangle back to the source revision through the steps below.
+    kept = np.arange(len(groups))
     if request.keep_patches:
         if not set(request.keep_patches) <= set(names.values()):
             raise ValueError("Unknown selected wall surface")
-        keep = np.isin(groups, [g for g,n in names.items() if n in request.keep_patches])
+        chosen = set(request.keep_patches)
+        keep = np.isin(groups, [g for g,n in names.items() if n in chosen])
         mesh.update_faces(keep)
-        groups = groups[keep]
         mesh.remove_unreferenced_vertices()
-    if request.repair:
-        # Never weld vertices across STEP instance boundaries, including touching bodies.
-        children = {p.get('parent_id') for p in meta.get('parts', [])}
-        leaves = [p for p in meta.get('parts', []) if p.get('id') not in children]
-        partitions = []
-        assigned = np.zeros(len(groups), dtype=bool)
-        for part in leaves:
-            mask = np.isin(groups, [g for g,n in names.items() if n in part['patches']]) & ~assigned
-            if mask.any(): partitions.append(mask); assigned |= mask
-        if (~assigned).any(): partitions.append(~assigned)
-        repaired, mapped = [], []
-        for mask in partitions:
-            piece = mesh.submesh([np.flatnonzero(mask)], append=True, repair=False)
-            labels = groups[mask]
-            piece.merge_vertices()
-            keep = piece.unique_faces() & piece.nondegenerate_faces()
-            piece.update_faces(keep); piece.remove_unreferenced_vertices()
-            trimesh.repair.fix_normals(piece, multibody=True)
-            repaired.append(piece); mapped.extend(labels[keep])
-        mesh = trimesh.util.concatenate(repaired)
-        groups = np.asarray(mapped, dtype=np.int32)
+        kept = kept[keep]
+    if request.auto:
+        progress('Cleaning and sewing', 0.2)
+        mesh, source, request, extra_steps, rebuilt = fix_automatically(meta, mesh, groups[kept], names, request)
+        kept = kept[source]
+    elif request.repair:
+        progress('Cleaning', 0.2)
+        mesh, source = rebuild(mesh, meta, groups[kept], names, tidy)
+        kept = kept[source]
+    groups = original_groups[kept]
+    detail = None if detail is None else detail[kept]
+    split = {}
+    if request.split_parts:
+        if detail is None:
+            raise ValueError("This revision has no separate CAD faces to split into")
+        known = {p['id']: p for p in meta.get('parts', [])}
+        if not set(request.split_parts) <= set(known):
+            raise ValueError("Unknown component in the split selection")
+        following = max(names) + 1
+        for part_id in dict.fromkeys(request.split_parts):
+            for patch in known[part_id]['patches']:
+                group = next((g for g, n in names.items() if n == patch), None)
+                members = np.flatnonzero(groups == group) if group is not None else np.zeros(0, int)
+                if not len(members) or patch in split:
+                    continue
+                values, local = np.unique(detail[members], return_inverse=True)
+                groups[members] = following + local
+                split[patch] = [f"{part_id}_face_{int(v)}" for v in values]
+                names.update({following + i: n for i, n in enumerate(split[patch])})
+                following += len(values)
     if request.cap_loops:
         loops, _, _ = boundary_loops(mesh)
         for index in sorted(set(request.cap_loops)):
@@ -485,7 +455,9 @@ def prepare(identifier, request: Prepare):
             names[group] = f"opening_{index}"
             mesh.faces = np.concatenate([mesh.faces, faces])
             groups = np.concatenate([groups, np.full(len(faces),group)])
-        trimesh.repair.fix_normals(mesh, multibody=True)
+            if detail is not None:
+                detail = np.concatenate([detail, np.full(len(faces), detail.max() + 1)])
+        mesh = surface.orient(mesh)
     if request.merge_patches:
         if not set(request.merge_patches) <= set(names.values()):
             raise ValueError("Unknown patch in merge selection")
@@ -502,10 +474,14 @@ def prepare(identifier, request: Prepare):
         raise ValueError('Choose component grouping or an explicit surface merge in separate revisions')
     component_mapping = {}
     if request.component_surfaces:
+        if detail is None and len(np.unique(groups)) > len(meta.get('parts', [])):
+            detail = groups.copy()  # the CAD faces stay available for a later split
+        present_groups = set(np.unique(groups).tolist())
         parents = {p.get('parent_id') for p in meta.get('parts', [])}
         for part in meta.get('parts', []):
             if part.get('id') in parents: continue
-            chosen = [g for g,n in names.items() if n in part['patches'] and g in groups]
+            listed = set(part['patches'])
+            chosen = [g for g,n in names.items() if n in listed and g in present_groups]
             if not chosen: continue
             target=min(chosen); new_name=part['id']+'_surface'
             component_mapping.update({names[g]:new_name for g in chosen})
@@ -515,7 +491,7 @@ def prepare(identifier, request: Prepare):
     mesh.apply_transform(transform)
     mesh.apply_translation(request.translation)
     present = {names[int(g)] for g in np.unique(groups)}
-    mapping = {p['name']: ([component_mapping[p['name']]] if p['name'] in component_mapping else [request.merged_name] if p['name'] in request.merge_patches else [p['name']] if p['name'] in present else []) for p in meta['patches']}
+    mapping = {p['name']: ([component_mapping[p['name']]] if p['name'] in component_mapping else [request.merged_name] if p['name'] in request.merge_patches else split[p['name']] if p['name'] in split else [p['name']] if p['name'] in present else []) for p in meta['patches']}
     parts = [{**p, 'patches': list(dict.fromkeys(q for n in p['patches'] for q in mapping.get(n, [])))} for p in meta.get('parts', [])]
     covered = {n for p in parts for n in p['patches']}
     if parts and present - covered:
@@ -525,27 +501,45 @@ def prepare(identifier, request: Prepare):
         if 'placement' in part:
             old = np.eye(4);old[:3,:] = part['placement']
             part['placement'] = (affine @ old)[:3,:].tolist()
-    extra = {'parts': parts, 'patch_mapping': mapping, 'source_revision': identifier,
+    extra = {'parts': parts, 'patch_mapping': mapping, 'source_revision': identifier, **({'auto_fix': extra_steps} if extra_steps else {}),
+             **({'import_report': meta['import_report']} if meta.get('import_report') else {}),
              'preparation_before': meta['diagnostics'], 'cad_valid': meta.get('cad_valid'),
              'component_schema_version': meta.get('component_schema_version', 1)}
     if meta.get('geometry_fidelity'):
         extra['geometry_fidelity']=meta['geometry_fidelity']
-        extra['wrap']=meta.get('wrap')
+        extra.update({k: meta[k] for k in ('wrap', 'simplified') if meta.get(k)})
+    if rebuilt and not request.wrap:
+        listed = ', '.join(r['component'] for r in rebuilt[:5]) + (' and more' if len(rebuilt) > 5 else '')
+        finest = max(r['wrap_resolution_m'] for r in rebuilt)
+        extra.update(geometry_fidelity='wrapped', wrap={
+            'fidelity': 'wrapped', 'components': [r['component'] for r in rebuilt], 'wrap_resolution_m': finest,
+            'closed_gap_m': max(r['closed_gap_m'] for r in rebuilt),
+            'detail': f"Rebuilt as closed surfaces on a grid of up to {finest*1000:.3g} mm: {listed}. All other components are the imported CAD."})
     if request.wrap:
         # Applied last so it wraps the already-transformed, already-grouped surface.
         from . import wrap as wrapping
-        wrapped, info = wrapping.wrap(mesh, resolution=request.wrap_resolution,
-                                      close_gaps=request.wrap_close_gaps)
+        progress('Wrapping', 0.4)
+        labels, label_names = np.zeros(len(groups), dtype=np.int32), {}
+        for index, (name, members) in enumerate(component_masks({**meta, 'parts': parts}, groups, names)):
+            labels[members], label_names[index] = index, name
+        wrapped, info = wrapping.wrap(mesh, resolution=request.wrap_resolution, close_gaps=request.wrap_close_gaps,
+                                      labels=labels, label_names=label_names)
+        progress('Naming the wrapped surfaces', 0.85)
         groups = wrapping.assign_groups(wrapped, mesh, groups)
-        mesh = wrapped
+        mesh, detail = wrapped, None
         present = {names[int(g)] for g in np.unique(groups)}
-        mapping = {name: ([name] if name in present else []) for name in mapping}
+        mapping = {old: [name for name in kept if name in present] for old, kept in mapping.items()}
         parts = [{**p, 'patches': [n for n in p['patches'] if n in present]} for p in parts]
+        from .cadimport import leaves
+        info['lost_components'] = [before['name'] for before, after in zip(leaves(meta.get('parts')), leaves(parts)) if before['patches'] and not after['patches']]
+        if info['lost_components']:
+            listed = ', '.join(info['lost_components'][:5]) + (' and more' if len(info['lost_components']) > 5 else '')
+            info['detail'] += f" Not on the outer surface any more (inside other parts, or too small): {listed}."
         # An approximated surface must never be mistaken for the imported CAD.
         extra.update(geometry_fidelity=wrapping.FIDELITY, wrap=info,
                      patch_mapping=mapping, parts=parts)
     return save(mesh, groups, names, meta["filename"], parent=identifier,
-                confirmed=True, operations=meta["operations"]+[request.model_dump()], extra=extra)
+                confirmed=True, operations=meta["operations"]+[request.model_dump()], extra=extra, detail=detail)
 
 def regroup(identifier, angle):
     meta = db.geometry(identifier)
@@ -601,6 +595,17 @@ def scene(identifier):
     # This response is geometry only; it never contains synthetic CFD fields.
     return {"points": mesh.vertices.ravel().tolist(), "polys": np.column_stack([np.full(len(mesh.faces),3),mesh.faces]).ravel().tolist(),
             "groups": groups.tolist(), "patches": db.geometry(identifier)["patches"]}
+
+def scene_binary(identifier):
+    """Display geometry as one binary block (see the scene.bin endpoint). Points are relative to
+    the model centre, so single precision keeps small features of a model far from the origin."""
+    mesh, groups = load(identifier)
+    center = np.asarray(mesh.bounds, dtype=float).mean(axis=0)
+    header = json.dumps({"points": len(mesh.vertices), "triangles": len(mesh.faces), "center": center.tolist(),
+                         "patches": db.geometry(identifier)["patches"]}).encode()
+    header += b" "*(-(len(header) + 4) % 4)  # keep the arrays aligned
+    return b"".join([len(header).to_bytes(4, "little"), header, (np.asarray(mesh.vertices) - center).astype("<f4").tobytes(),
+                     np.asarray(mesh.faces).astype("<u4").tobytes(), groups.astype("<i4").tobytes()])
 
 def point_inside(mesh, point):
     import vtk

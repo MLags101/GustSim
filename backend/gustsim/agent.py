@@ -55,7 +55,7 @@ INSTRUCTIONS = (
 VEC = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 SPEC = {"type": "object", "description": "A typed SimulationSpec, as returned by gustsim_preset."}
 WAIT = {"type": "number", "minimum": 0, "maximum": 3600, "description": "Seconds to keep polling while the work is still active."}
-IMPORT_SUFFIXES = {".stl", ".step", ".stp", ".iges", ".igs", ".obj", ".gltf", ".glb"}
+IMPORT_SUFFIXES = {".stl", ".step", ".stp", ".iges", ".igs", ".obj", ".ply", ".gltf", ".glb"}
 RUN_ACTIVE = {"queued", "running", "generating"}
 SIMULATION_ACTIVE = {"queued", "meshing", "solving", "postprocessing"}
 STUDY_PATHS = ["flow.speed", "flow.alpha_deg", "flow.beta_deg", "environment.ride_height_m",
@@ -74,9 +74,9 @@ TOOLS = [
     _tool("gustsim_status", "Read service health, which worker lanes are online, the supported physics, and each capability's maturity and benchmark gates. Does not start a run.", {}),
     _tool("gustsim_list_geometry", "List imported and prepared geometry revisions.", {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
     _tool("gustsim_describe_geometry", "Read one geometry revision: surfaces, dimensions, closure, and whether it is a shrink-wrapped approximation.", {"geometry_id": {"type": "string"}}, ("geometry_id",)),
-    _tool("gustsim_import_geometry", "Import a STEP, IGES, STL, OBJ or glTF/GLB file from a path on this machine (100 MB at most). STEP and IGES use the units embedded in the file. The units argument applies to mesh formats and defaults to millimetres. Creates a new geometry revision; import each design iteration as its own revision.", {
+    _tool("gustsim_import_geometry", "Import a STEP, IGES, STL, OBJ, PLY or glTF/GLB file from a path on this machine (500 MB at most). STEP and IGES use the units embedded in the file. The units argument applies to mesh formats and defaults to auto: metres for glTF, millimetres for the others. Creates a new geometry revision; import each design iteration as its own revision.", {
         "path": {"type": "string"},
-        "units": {"type": "string", "enum": ["m", "mm", "cm", "in"]},
+        "units": {"type": "string", "enum": ["auto", "m", "mm", "cm", "in"]},
     }, ("path",)),
     _tool("gustsim_create_primitive", "Create a box, cylinder, tube, or sphere in metres. Useful for a pipe or a check case. role solid is a body; enclosure is a fluid envelope; refinement and rotation are not solids.", {
         "shape": {"type": "string", "enum": ["box", "cylinder", "tube", "sphere"]},
@@ -484,18 +484,18 @@ class Session:
         view = _geometry_view(reply.body)
         view["ok"] = True
         diagnostics = view.get("diagnostics") or {}
-        view["geometry_ready"] = bool(diagnostics.get("watertight") and diagnostics.get("winding_consistent") and not diagnostics.get("degenerate_faces"))
+        view["geometry_ready"] = bool(diagnostics.get("closed", diagnostics.get("watertight")) and diagnostics.get("winding_consistent") and not diagnostics.get("degenerate_faces"))
         return view
 
-    def gustsim_import_geometry(self, path, units="mm"):
+    def gustsim_import_geometry(self, path, units="auto"):
         source = Path(path)
         if not source.is_file():
             return {"ok": False, "error": f"File not found: {source}"}
         if source.suffix.lower() not in IMPORT_SUFFIXES:
-            return {"ok": False, "error": "Supported formats: STEP, IGES, STL, OBJ and glTF/GLB."}
+            return {"ok": False, "error": "Supported formats: STEP, IGES, STL, OBJ, PLY and glTF/GLB."}
+        if source.stat().st_size > 500 * 1024 * 1024:
+            return {"ok": False, "error": "File exceeds 500 MB; import it in the browser."}
         content = source.read_bytes()
-        if len(content) > 100 * 1024 * 1024:
-            return {"ok": False, "error": "File exceeds 100 MB."}
         reply = self.request("POST", "/api/geometry/import", form={"units": units},
                              files={"file": (source.name, content, "application/octet-stream")}, timeout=600)
         if not reply.ok:

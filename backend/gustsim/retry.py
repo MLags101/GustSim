@@ -6,6 +6,8 @@ setting changes, which the new attempt records (retry_reason, result.changes).
 import copy
 import re
 
+from .failures import TRAPPED
+
 
 def _log(root, name):
     path = root / 'logs' / name
@@ -60,7 +62,7 @@ def plan(kind, spec, error, result, root):
         changes.append(_set(new, ('mesh', 'quality_profile'), 'relaxed'))
         changes.append(_set(new, ('mesh', 'layers'), max(0, int(spec['mesh']['layers']) - 1)))
         return 'Mesh quality limits failed; relax snapping and layer controls (the acceptance gate is unchanged)', changes, new, 'mesh'
-    if kind == 'solve' and (re.search(r'Floating point exception|sigFpe|\bnan\b', solve_log, re.I) or 'solve failed' in text):
+    if kind == 'solve' and (re.search(TRAPPED + r'|\b[nN]a[nN]\b', solve_log) or 'solve failed' in text):
         # The robust profile and potentialFoam are incompressible; a diverged compressible solve
         # keeps its failure advice (failures.py) instead of a retry that would change nothing.
         if spec.get('compressible'):

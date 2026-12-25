@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from . import db
+from . import db, leak
 from .geometry import load, point_inside, projected_area
 from .models import SimulationSpec, Boundary
 
@@ -176,11 +176,12 @@ def validate(spec: SimulationSpec):
     # construction, so it meshes -- carrying an explicit approximation label instead of a
     # hard block, which is what left real assemblies permanently unmeshable.
     wrapped = meta.get("geometry_fidelity") == "wrapped"
-    if not diag["watertight"]:
-        errors.append("Prepare a closed surface before meshing. Auto prepare fixes simple defects; "
-                      "for an assembly whose parts touch or overlap, use Wrap to close it.")
-    elif diag["degenerate_faces"]:
-        errors.append("Remove degenerate triangles before meshing; Auto prepare repairs them")
+    # Openings are graded against the surface cell: narrower ones are bridged by the mesh.
+    opening = leak.assess(spec, meta, layer_plan(spec)["surface_cell_m"])
+    if opening:
+        (errors if opening[0] == "fail" else warnings).append(opening[1])
+    if diag["degenerate_faces"]:
+        errors.append("Remove degenerate triangles before meshing; Fix automatically repairs them")
     elif diag["nonmanifold_edges"] and not wrapped:
         # Closed but non-manifold: meshable, and worth flagging rather than blocking.
         warnings.append(f"{diag['nonmanifold_edges']} non-manifold edges remain where parts meet. "
@@ -192,10 +193,11 @@ def validate(spec: SimulationSpec):
         info = meta.get("wrap") or {}
         resolution = info.get("wrap_resolution_m")
         warnings.append(
-            "Geometry is a shrink-wrapped approximation"
+            ("Some components are shrink-wrapped approximations (" + ", ".join(info["components"][:5]) + (" and more" if len(info["components"]) > 5 else "") + ")"
+             if info.get("components") else "Geometry is a shrink-wrapped approximation")
             + (f" on a {resolution*1000:.3g} mm grid" if resolution else "")
             + ". Features thinner than that are not represented and narrow openings are sealed. "
-              "Loads are computed on the wrap, not on the original CAD.")
+            + ("Loads on these components are computed on the wrap." if info.get("components") else "Loads are computed on the wrap, not on the original CAD."))
     if meta.get("cad_valid") is False:
         # The tessellated surface is what meshes; an invalid B-Rep is a review item here,
         # exactly as in the geometry readiness checklist.
@@ -223,8 +225,9 @@ def validate(spec: SimulationSpec):
     if np.any(below) or np.any(above):
         errors.append("The background domain must enclose all geometry with a positive margin")
     mesh,groups=load(spec.geometry_id)
-    if diag["watertight"]:
-        inside=point_inside(mesh,spec.domain.fluid_point)
+    if not opening or opening[0]!="fail":
+        # Ray parity needs a watertight surface; the winding number also works next to openings.
+        inside=point_inside(mesh,spec.domain.fluid_point) if diag["watertight"] else bool(leak.winding(np.atleast_2d(np.asarray(spec.domain.fluid_point,dtype=float)),np.asarray(mesh.triangles))[0]>0.5)
         if spec.mode=="internal" and not inside:
             errors.append("Internal fluid point must lie inside the prepared closed fluid envelope")
         if spec.mode!="internal" and inside:
@@ -309,7 +312,7 @@ def validate(spec: SimulationSpec):
     from .workflow import enrich
     report = enrich({"valid":not errors,"errors":errors,"warnings":warnings,
             "reynolds":spec.fluid.density*max_speed*spec.references.length/spec.fluid.dynamic_viscosity,
-            "estimated_mach":max_speed/spec.fluid.speed_of_sound,"validation_status":"experimental_validation_pending"}, spec, meta)
+            "estimated_mach":max_speed/spec.fluid.speed_of_sound,"validation_status":"experimental_validation_pending"}, spec, meta, opening)
     report["layer_plan"] = plan
     from .capabilities import capabilities_used, experimental_used, CAPABILITIES
     report["capabilities"] = capabilities_used(spec)

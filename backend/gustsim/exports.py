@@ -23,10 +23,21 @@ def geometry_provenance(run):
         return {'fidelity': 'unknown'}
     fidelity = meta.get('geometry_fidelity') or 'imported'
     record = {'fidelity': fidelity, 'geometry_id': meta.get('id'), 'sha256': meta.get('sha256')}
+    wrap = meta.get('wrap') or {}
     if fidelity == 'wrapped':
         record['wrap'] = meta.get('wrap')
         record['caveat'] = ('Loads were computed on a shrink-wrapped approximation, not on the '
                             'imported CAD. Features finer than the wrap resolution are absent.')
+        if wrap.get('components'):
+            record['caveat'] = 'Some components are a shrink-wrapped approximation of the imported CAD: ' + ', '.join(wrap['components']) + '.'
+    elif fidelity == 'simplified':
+        record['simplified'] = meta.get('simplified')
+        record['caveat'] = 'Loads were computed on a simplified surface with fewer triangles than the imported file.'
+    diagnostics = meta.get('diagnostics') or {}
+    if run['spec'].get('mode') == 'external' and not diagnostics.get('closed', diagnostics.get('watertight', True)):
+        record['open_surface'] = {'openings': meta['diagnostics'].get('opening_count'), 'leak_check': ((run['result'].get('mesh_summary') or {}).get('leak_check') or {}).get('status')}
+        note = 'The surface has openings and was meshed as it is; flow inside open parts depends on them.'
+        record['caveat'] = ' '.join(filter(None, [record.get('caveat'), note]))
     return record
 
 
@@ -66,8 +77,8 @@ def report_html(run):
     findings=''.join(f'<li><strong>{esc(f["status"])} · {esc(f["code"])}</strong>: {esc(f["detail"])}</li>' for f in result.get('findings',[]))
     provenance=geometry_provenance(run)
     banner=''
-    if provenance.get('fidelity')=='wrapped':
-        detail=(provenance.get('wrap') or {}).get('detail','')
+    if provenance.get('caveat'):
+        detail=(provenance.get('wrap') or provenance.get('simplified') or {}).get('detail','')
         banner=(f'<p class="caveat"><strong>Approximated geometry.</strong> {esc(provenance["caveat"])} '
                 f'{esc(detail)}</p>')
     return f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>GustSim report</title>

@@ -25,7 +25,7 @@ _DEFAULTS = None
 V2_PATHS = (('environment',), ('elements',), ('time',), ('free_surface',), ('design',), ('compressible',), ('references','object_forward'),
             ('references','object_up'), ('references','front_axle'), ('references','rear_axle'), ('references','force_groups'),
             ('mesh','quality_profile'), ('mesh','n_cells_between_levels'), ('mesh','nested_wake_boxes'),
-            ('mesh','wake_length_factor'), ('mesh','wake_level_offset'), ('mesh','adaptive_cycles'), ('mesh','adaptive_source'))
+            ('mesh','wake_length_factor'), ('mesh','wake_level_offset'), ('mesh','adaptive_cycles'), ('mesh','adaptive_source'), ('mesh','open_surfaces'))
 # Run control and requested outputs do not change the configuration being simulated;
 # `tier` is resolved into the numeric mesh fields, and parallel meshing is an execution choice.
 RUN_CONTROL = (('convergence',), ('outputs',), ('mesh','tier'), ('mesh','parallel'), ('time','frames'))
@@ -74,6 +74,9 @@ def mesh_identity(spec):
     def kind_class(b):
         return 'symmetry' if b.kind == 'symmetry' else 'wall' if b.kind in ('wall','moving_wall','rotating_wall') else 'patch'
     mesh = s.mesh.model_dump(mode='json'); mesh.pop('tier', None); mesh.pop('parallel', None)
+    # The choice about open surfaces is an acceptance rule. Only a change of rule needs a new leak
+    # check, and identities recorded before the option existed stay valid.
+    if mesh['open_surfaces'] == 'refuse': mesh.pop('open_surfaces')
     import math
     velocity = s.flow.velocity(); norm = math.sqrt(sum(v*v for v in velocity))
     zones = [{'name': z.name, 'origin': list(z.origin), 'axis': list(z.axis), 'radius': z.radius, 'length': z.length}
@@ -123,16 +126,19 @@ def require_mesh(source, spec):
         raise ValueError('This mesh has no passing quality evidence; generate and check a new mesh')
 
 
-def geometry_findings(meta):
+def geometry_findings(meta, opening=None):
+    """`opening` is leak.assess for this configuration; without it any opening blocks."""
+    from .leak import closed
     d = meta['diagnostics']
+    severity, detail = opening or ('fail', 'Surface must be closed; use Fix automatically, cap planar openings or wrap')
     wrapped = meta.get('geometry_fidelity') == 'wrapped'
     checks = [
         ('units', meta['units_confirmed'], 'Model dimensions and units are available in metres', 'fail'),
-        ('closed_surface', d['watertight'], 'Surface must be closed; wrap the assembly or cap planar openings', 'fail'),
+        ('closed_surface', closed(meta), 'The surface is closed' if closed(meta) else detail, severity),
         # Non-manifold junctions where parts meet do not stop snappyHexMesh from building a
         # valid mesh, so they are a review item rather than a blocker.
         ('manifold', not d['nonmanifold_edges'], 'No nonmanifold edges where parts meet', 'review'),
-        ('triangles', not d['degenerate_faces'], 'No degenerate triangles; Auto prepare can repair them', 'fail'),
+        ('triangles', not d['degenerate_faces'], 'No degenerate triangles; Fix automatically repairs them', 'fail'),
         ('normals', d['winding_consistent'], 'Consistent surface normals', 'fail'),
         ('cad_validity', meta.get('cad_valid') is not False, 'Imported CAD validity check must not fail', 'review'),
     ]
@@ -144,15 +150,21 @@ def geometry_findings(meta):
         findings.append({'code': 'geometry_fidelity', 'stage': 'geometry', 'control': 'geometry-diagnostics',
                          'status': 'review',
                          'detail': info.get('detail', 'Geometry is a shrink-wrapped approximation of the imported CAD.')})
+    elif meta.get('geometry_fidelity') == 'simplified':
+        findings.append({'code': 'geometry_fidelity', 'stage': 'geometry', 'control': 'geometry-diagnostics', 'status': 'review',
+                         'detail': (meta.get('simplified') or {}).get('detail', 'Geometry is a simplified surface with fewer triangles than the imported file.')})
     return findings
 
 
-def enrich(report, spec, meta):
-    findings = geometry_findings(meta)
+def enrich(report, spec, meta, opening=None):
+    findings = geometry_findings(meta, opening)
+    said = opening[1] if opening else None  # already listed as closed_surface
     for i, message in enumerate(report['errors']):
+        if message == said: continue
         control = 'rotating-region' if any(s in message for s in ('MRF', 'Rotor', 'rotor', 'Rotation', 'Blade')) else 'boundary-conditions' if 'oundar' in message or 'inlet' in message else 'domain-fluid-region'
         findings.append({'code': f'setup_{i}', 'stage': 'setup', 'control': control, 'status': 'fail', 'detail': message})
     for i, message in enumerate(report['warnings']):
+        if message == said: continue
         informational = any(s in message for s in ('self-intersections', 'Steady MRF', 'Fully turbulent', 'undefined at zero'))
         findings.append({'code': f'warning_{i}', 'stage': 'setup', 'control': 'reference-quantities' if 'coefficients' in message else 'mesh-resolution', 'status': 'info' if informational else 'review', 'detail': message})
     # Ready means nothing blocks meshing. Review items (non-manifold junctions, a wrapped

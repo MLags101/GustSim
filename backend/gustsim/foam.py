@@ -250,9 +250,9 @@ def compile_case(spec:SimulationSpec,folder:Path):
     # checkMesh) never changes.
     relaxed=spec.mesh.quality_profile=="relaxed"
     min_volume=minimum_pyramid_volume(spec)
-    # The acceptance gate is 65 degrees whatever the profile: a relaxed retry (v2 only) must not
-    # leave faces beyond it, which could only fail the mesh check.
-    snap_relaxed=65 if relaxed else 75
+    # The acceptance gate is 65 degrees. Layers allowed up to 75 (as v1 does) left a few dozen faces
+    # beyond it on a real assembly, which could only fail the mesh check.
+    snap_relaxed=65 if spec.schema_version>=2 else 75
     surfaces="\n".join([f"{p} {{ level ({spec.mesh.surface_level} {spec.mesh.surface_level}); patchInfo {{ type {patch_type(p)}; }} }}" for p in patches]+zone_surfaces)
     layer_patches="\n".join(f"{b.patch} {{ nSurfaceLayers {spec.mesh.layers}; }}" for b in boundaries if b.patch in patches and b.kind in {"wall","moving_wall","rotating_wall"})
     features="\n".join(f'{{ file "{p}.eMesh"; level {spec.mesh.feature_level}; }}' for p in patches)

@@ -3,7 +3,10 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("GUSTSIM_DATA", "data")).resolve()
 FOAM_VERSION = "2606"
-MAX_UPLOAD = 100 * 1024 * 1024
+# Uploads are streamed to the data volume, so this only guards against a mistaken file.
+MAX_UPLOAD = int(float(os.environ.get("GUSTSIM_MAX_UPLOAD_MB", "1024")) * 1024 * 1024)
+# Larger models are tessellated more coarsely or simplified at import, with a visible label.
+MAX_TRIANGLES = int(os.environ.get("GUSTSIM_MAX_TRIANGLES", "2000000"))
 # The results lane (ParaView) runs beside the solver and has its own ceiling.
 POST_MEMORY_GB = float(os.environ.get("GUSTSIM_POST_MEMORY_GB", "4"))
 

@@ -27,6 +27,16 @@ def fmt(value, unit='', digits=4):
     return f'{text} {unit}'.strip()
 
 
+def geometry_text(spec, meta, result):
+    from .manifest import geometry_label, open_surface
+    text = {'imported': 'imported CAD', 'wrapped': 'wrapped approximation', 'morphed': 'morphed shape',
+            'simplified': 'simplified surface (fewer triangles than the file)'}[geometry_label(meta)]
+    if open_surface(spec, meta):
+        check = ((result.get('mesh_summary') or {}).get('leak_check') or {}).get('status', 'not run')
+        text += f'; open surface meshed as it is (leak check: {check})'
+    return text
+
+
 def solver_text(spec):
     """The OpenFOAM applications that produced the results, as the run executed them."""
     unsteady = spec.time.mode == 'transient'
@@ -135,7 +145,7 @@ class Report:
     def details(self, figure):
         spec, meta = self.spec, self.meta
         forces = self.forces or {}
-        rows = [['Model', meta.get('filename', '—')], ['Geometry', meta.get('geometry_fidelity') or 'imported CAD'],
+        rows = [['Model', meta.get('filename', '—')], ['Geometry', geometry_text(spec, meta, self.result)],
                 ['Motion', f"{spec.flow.speed:.4g} m/s ({spec.flow.speed*3.6:.4g} km/h)"],
                 ['Fluid', f"{spec.fluid.name}, ρ = {spec.fluid.density:.4g} kg/m³, μ = {spec.fluid.dynamic_viscosity:.4g} Pa·s"],
                 ['Ground', spec.environment.ground],

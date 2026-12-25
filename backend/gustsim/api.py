@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import json
 import re
+import shutil
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -84,45 +87,61 @@ def capabilities():
     lanes=db.lanes_status()
     return {'physics':registry.report(lanes['compute']['capabilities']),
             'lanes':{k:{'online':v['online']} for k,v in lanes.items()},
-            'features':{'async_import':lanes['cad']['online'],'formats':sorted({s.lstrip('.') for s in geometry.IMPORT_SUFFIXES}),
+            'features':{'async_import':lanes['cad']['online'],'formats':sorted({s.lstrip('.') for s in geometry.IMPORT_SUFFIXES}),'max_upload_mb':config.MAX_UPLOAD//1024//1024,'max_triangles':config.MAX_TRIANGLES,
                         'pdf_report':False,'share_bundle':False,'estimate':False}}
 
 @app.get("/api/geometry")
 def list_geometry():
     return db.geometries()
 
-def read_upload(file,units):
-    if units not in geometry.UNITS:
+def read_upload(file,units,folder,stored=None):
+    """Check an upload and stream it to `folder`; large CAD files never sit in memory."""
+    if units!="auto" and units not in geometry.UNITS:
         raise ValueError("Unsupported source units")
     name=Path(file.filename or "model.stl").name
     if Path(name).suffix.lower() not in geometry.IMPORT_SUFFIXES:
-        raise ValueError("Supported formats: STEP, IGES, STL, OBJ and glTF/GLB")
-    content=file.file.read(config.MAX_UPLOAD+1)
-    if len(content)>config.MAX_UPLOAD:
-        raise HTTPException(413,f"File exceeds {config.MAX_UPLOAD//1024//1024} MB")
-    return name,content
+        raise ValueError("Supported formats: STEP, IGES, STL, OBJ, PLY and glTF/GLB")
+    folder.mkdir(parents=True,exist_ok=True)
+    target=folder/(stored or "source")
+    target=target.with_suffix(Path(name).suffix.lower())
+    size=0
+    try:
+        with target.open("wb") as out:
+            while block:=file.file.read(4*1024*1024):
+                size+=len(block)
+                if size>config.MAX_UPLOAD:raise HTTPException(413,f"File exceeds {config.MAX_UPLOAD//1024//1024} MB")
+                if shutil.disk_usage(folder).free<256*1024*1024:raise HTTPException(507,"The data volume is almost full; free some space before importing")
+                out.write(block)
+        if not size:raise ValueError("The uploaded file is empty")
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    return name,target
 
 @app.post("/api/geometry/import",status_code=201)
-def import_geometry(file:UploadFile=File(...),units:str=Form("mm")):
-    """Synchronous import (agents, scripts, small files). The browser uses import-jobs."""
-    name,content=read_upload(file,units)
-    return geometry.import_file(name,content,units)
+def import_geometry(file:UploadFile=File(...),units:str=Form("auto")):
+    """Synchronous import (agents, scripts, small files). The browser uses import-jobs.
+    Units apply to mesh files; auto reads glTF in metres and other mesh formats in millimetres."""
+    with tempfile.TemporaryDirectory() as folder:
+        name,source=read_upload(file,units,Path(folder))
+        return geometry.import_file(name,source,units)
 
 @app.post("/api/geometry/import-jobs",status_code=202)
-def import_geometry_job(file:UploadFile=File(...),units:str=Form("mm"),deflection:str=Form("auto")):
+def import_geometry_job(file:UploadFile=File(...),units:str=Form("auto"),deflection:str=Form("auto")):
     """Durable import on the CAD lane; progress arrives on /api/runs/{id}/events."""
     if deflection!='auto':
         try:
             if not 0.01<=float(deflection)<=10:raise ValueError
         except ValueError:raise ValueError('Tessellation deflection must be auto or 0.01-10 mm')
     if not db.lane_online('cad'):raise HTTPException(503,'The CAD worker is offline; use the synchronous import or start the cad service')
-    name,content=read_upload(file,units)
     job_id=db.uid()
     from .cadworker import upload_dir
-    folder=upload_dir(job_id);folder.mkdir(parents=True,exist_ok=True)
-    stored='source'+Path(name).suffix.lower()
-    (folder/stored).write_bytes(content)
-    return db.enqueue({'filename':name,'units':units,'deflection':deflection,'stored_name':stored,'upload_job':job_id},'import',identifier=job_id)
+    folder=upload_dir(job_id)
+    try:name,source=read_upload(file,units,folder)
+    except BaseException:
+        with contextlib.suppress(OSError):folder.rmdir()  # only when nothing was stored
+        raise
+    return db.enqueue({'filename':name,'units':units,'deflection':deflection,'stored_name':source.name,'upload_job':job_id},'import',identifier=job_id)
 
 @app.post("/api/geometry/{identifier}/prepare-jobs",status_code=202)
 def prepare_job(identifier:str,request:Prepare):
@@ -179,6 +198,13 @@ def get_geometry(identifier:str):return db.geometry(identifier)
 def get_scene(identifier:str):
     db.geometry(identifier)
     return geometry.scene(identifier)
+
+@app.get("/api/geometry/{identifier}/scene.bin")
+def get_scene_binary(identifier:str):
+    """The same triangles as /scene, a third of the size: a little-endian header length, a JSON
+    header (counts, center, patches), then float32 points, uint32 triangles and int32 groups."""
+    from fastapi.responses import Response
+    return Response(geometry.scene_binary(identifier),media_type="application/octet-stream",headers={"Cache-Control":"private, max-age=31536000, immutable"})
 
 @app.get("/api/geometry/{identifier}/defaults")
 def get_defaults(identifier:str):return validation.defaults(identifier)

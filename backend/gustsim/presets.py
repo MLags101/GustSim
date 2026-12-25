@@ -180,6 +180,8 @@ def generate(request):
     if request.tier!='custom':
         from .mesh_tiers import resolve
         spec=resolve(spec,request.tier,meta)
+        # One automatic new attempt, with recorded changes, when a mesh or solve fails for a known reason.
+        spec.solver.auto_retry=1
     spec = SimulationSpec.model_validate(spec.model_dump())
     return {'spec':spec.model_dump(mode='json'), 'report':validation.validate(spec),
             'review':['Confirm model dimensions in metres', 'Confirm the point lies in the intended fluid volume', 'Confirm reference directions and selected surfaces', 'Mesh presets do not guarantee accuracy']}

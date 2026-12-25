@@ -107,3 +107,10 @@ def test_unit_hint(extent, units, suggest):
     else:
         assert hint['suggest'] == suggest
         assert 0.005 <= extent*hint['scale'] <= 50
+
+
+def test_the_log_header_is_not_a_trapped_exception(tmp_path):
+    from gustsim import failures
+    logs = tmp_path/'logs'; logs.mkdir()
+    (logs/'meshing.log').write_text('trapFpe: Floating point exception trapping enabled (FOAM_SIGFPE).')
+    assert not failures.advise(tmp_path, 'The mesh leaked')

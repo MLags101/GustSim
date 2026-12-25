@@ -157,3 +157,16 @@ def test_imported_geometry_manifest_is_not_labelled_wrapped():
     spec = validation.defaults(source['id'])
     run = db.enqueue(spec.model_dump(), 'solve')
     assert manifest(db.run(run['id']))['geometry']['fidelity'] == 'imported'
+
+
+def test_loose_triangles_left_by_the_reduction_are_trimmed():
+    """One hanging triangle used to discard the whole reduction and keep every fine triangle."""
+    from gustsim import surface
+    ball = trimesh.creation.icosphere(2, .1)
+    a, b = ball.faces[0][:2]
+    points = np.vstack([ball.vertices, ball.vertices[a]*1.1])
+    hanging = trimesh.Trimesh(points, np.vstack([ball.faces, [a, b, len(points) - 1]]), process=False)
+    assert surface.boundary_loops(hanging)[1]
+    trimmed = wrap._trim_flaps(hanging)
+    assert trimmed.is_watertight and len(trimmed.faces) == len(ball.faces)
+    assert wrap._trim_flaps(ball) is ball

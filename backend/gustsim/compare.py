@@ -137,7 +137,8 @@ def compare(run_ids, baseline=None, columns=None):
     if any(not same_references(runs[0]['spec'], run['spec']) for run in runs[1:]):
         warnings.append({'code': 'references', 'detail': 'Reference area, length or axes differ; coefficients are normalised differently.'})
     if len(set(geometry.values())) > 1:
-        warnings.append({'code': 'fidelity', 'detail': 'Some runs use a wrapped geometry approximation and others the imported CAD.'})
+        warnings.append({'code': 'fidelity', 'detail': 'The runs do not all use the same kind of geometry (imported CAD, wrapped, simplified or morphed): '
+                         + ', '.join(sorted(set(geometry.values()))) + '.'})
     if len({r['spec']['mesh'].get('tier', 'custom') for r in runs}) > 1:
         warnings.append({'code': 'tier', 'detail': 'Accuracy tiers differ; part of each difference is mesh resolution.'})
     if any(r['result'].get('numerical_status') != 'checks_passed' for r in runs):

@@ -107,6 +107,9 @@ class Mesh(Model):
     wake_level_offset: int = Field(default=1, ge=1, le=4)
     adaptive_cycles: int = Field(default=0, ge=0, le=3)
     adaptive_source: "AdaptiveSource | None" = None
+    # Openings wider than a surface cell (leak.py): refuse them, mesh the surface as it is with a
+    # leak check, or also accept flow inside open parts. External flow only.
+    open_surfaces: Literal["refuse", "as_is", "flow_through"] = "refuse"
 
 class Solver(Model):
     processes: int = Field(default=4, ge=1, le=64)
@@ -526,6 +529,10 @@ class Prepare(Model):
     wrap: bool = False
     wrap_resolution: int = Field(default=256, ge=32, le=1024)
     wrap_close_gaps: int = Field(default=2, ge=0, le=64)
+    # Clean, sew hairline gaps, and wrap only if the surface is still not closed.
+    auto: bool = False
+    # Show these components as their separate CAD faces again (inlets, outlets, rotor faces).
+    split_parts: list[str] = Field(default_factory=list, max_length=50)
 
 class ViewSpec(Model):
     kind: Literal["surface", "slice", "clip", "streamlines", "glyphs", "line", "probe"] = "surface"

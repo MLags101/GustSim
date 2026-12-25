@@ -6,13 +6,17 @@ and never retries anything by itself (retry.py does that, as a new attempt).
 """
 import re
 
+# Every log header says "Floating point exception trapping enabled (FOAM_SIGFPE)"; only the handler
+# or the kernel's message means that something was trapped.
+TRAPPED = r'Floating point exception(?! trapping)|sigFpe::sigHandler'
+
 SIGNATURES = [
     ('mesh_point_outside', r'is not inside the mesh or on a face or edge|Cannot find point .* in the mesh',
      'The fluid point (domain.fluid_point) is inside the body or outside the domain. Move it into open fluid.'),
     ('negative_temperature', r'Negative initial temperature|Maximum number of iterations exceeded',
      'The temperature went negative: the compressible solve diverged near a sharp tip or a coarse shock. '
      'Round or refine the tip, coarsen the surface mesh there, or lower the Courant limit.'),
-    ('floating_point', r'Floating point exception|sigFpe::sigHandler',  # every log header names sigFpe; only the handler means a trap
+    ('floating_point', TRAPPED,
      'The solver diverged (floating-point exception trapped). Use robust numerics with potential-flow initialisation, '
      'or improve the mesh quality around the reported region.'),
     ('mpi_slots', r'not enough slots available|There are not enough slots',

@@ -10,6 +10,7 @@ import json
 import sqlite3
 import time
 from . import capabilities, config, db, workflow
+from .manifest import geometry_label, open_surface
 from .models import SimulationSpec
 
 ACTIVE = ('queued', 'running', 'generating')
@@ -421,7 +422,7 @@ def describe(simulation, runs=None):
             'headline': summary.get('headline') or {}, 'cells': summary.get('cells'), 'convergence': summary.get('convergence'),
             'thumbnail_url': f'/api/runs/{results_run}/files/{thumbnail}' if thumbnail and results_run else None,
             'results_run_id': results_run, 'current_run_id': summary.get('current_run_id'), 'error': summary.get('error'),
-            'status_block': {'geometry': meta.get('geometry_fidelity') if meta.get('geometry_fidelity') in ('wrapped', 'morphed') else 'imported',
+            'status_block': {'geometry': geometry_label(meta), 'open_surface': open_surface(spec, meta),
                              'execution': simulation['status'], 'numerical': summary.get('numerical_status') or 'unavailable',
                              'validation': summary.get('validation_status') or 'experimental_validation_pending',
                              'physics_maturity': 'experimental' if experimental else 'core'}}

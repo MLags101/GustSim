@@ -41,6 +41,7 @@ parser.add_argument('--user-stop',choices=['solve','adjoint'],help='v2: press "S
 parser.add_argument('--morph',action='store_true',help='v2: one design box and a short shape morph; implies --adjoint')
 parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
 parser.add_argument('--actuator-disks',action='store_true',help='v2: two actuator disks (2 N each) above the sphere in a 2 m/s flow, experimental')
+parser.add_argument('--open-surface',choices=['bridged','leak','flow','sheet'],help='v2: a sphere with a small hole (bridged by the mesh), with a wide one (must fail the leak check, or pass with flow allowed), or an open plate')
 parser.add_argument('--compile-only',action='store_true',help='Validate and write the case without OpenFOAM (any OS)')
 parser.add_argument('--compressible-rotor',action='store_true',help='v2: transonic MRF rotor (the sphere spun to a tip Mach near 0.6 at inflow Mach 0.15), experimental')
 args=parser.parse_args()
@@ -55,7 +56,7 @@ if args.transient and args.mode!='external':raise SystemExit('--transient needs 
 if args.morph:args.adjoint=True
 if args.user_stop=='adjoint':args.adjoint=True
 if args.adjoint and args.mode!='external':raise SystemExit('--adjoint needs --mode external')
-v2=bool(args.user_stop) or args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint or bool(args.compressible)
+v2=bool(args.user_stop) or args.v2 or args.parallel_mesh or args.potential or args.robust or args.early_stop or args.fo_probe or elements or args.transient or args.adjoint or bool(args.compressible) or bool(args.open_surface)
 
 
 def two_spheres():
@@ -69,6 +70,18 @@ def two_spheres():
             lines+=[f' facet normal {n[0]:.7e} {n[1]:.7e} {n[2]:.7e}','  outer loop',*[f'   vertex {v[0]:.7e} {v[1]:.7e} {v[2]:.7e}' for v in tri],'  endloop',' endfacet']
         solids.append('\n'.join(lines+[f'endsolid {name}']))
     return geometry.import_file('smoke_rotors.stl',('\n'.join(solids)+'\n').encode(),units='m')
+
+
+def open_shape(kind):
+    """A surface with an opening: a sphere of radius 0.1 m with a hole, or a flat plate."""
+    import trimesh
+    if kind=='sheet':
+        m=trimesh.creation.box((.2,.2,.02));m.update_faces(np.abs(m.face_normals[:,2]-1)<1e-6)
+    else:
+        m=trimesh.creation.icosphere(subdivisions=5,radius=.1)
+        m.update_faces(np.linalg.norm(m.triangles_center-(-.1,0,0),axis=1)>(.006 if kind=='bridged' else .07))
+    m.remove_unreferenced_vertices()
+    return geometry.import_file(f'smoke_{kind}.stl',m.export(file_type='stl'),units='m')
 
 
 def coarse(s):
@@ -90,6 +103,8 @@ if args.wheels:
     g=geometry.add_primitive(Primitive(shape='cylinder',name='smoke_wheel',radius=.1,length=.06,axis=(0,1,0)))
 elif args.multi_mrf:
     g=two_spheres()
+elif args.open_surface:
+    g=open_shape(args.open_surface)
 else:
     g=geometry.add_primitive(Primitive(shape='cylinder' if args.mode=='internal' else 'sphere',name='smoke_'+args.mode,radius=.1,length=.4,role='enclosure' if args.mode=='internal' else 'solid'))
 patches=[p['name'] for p in g['patches']]
@@ -199,6 +214,13 @@ if args.openings:
     inlet=next(b.patch for b in s.boundaries if b.kind=='velocity_inlet')
     flow_rate=s.flow.speed*np.pi*.1**2
     s.elements.openings=[Opening(patch=inlet,kind='inflow_flow_rate',value=flow_rate)]
+if args.open_surface:
+    s.mesh.surface_level=3;s.mesh.feature_level=3
+    refused=validation.validate(s)
+    if args.open_surface=='bridged':assert refused['valid'],refused['errors']
+    else:
+        assert not refused['valid'],'a wide opening must need a decision'
+        s.mesh.open_surfaces='flow_through' if args.open_surface=='flow' else 'as_is'
 report=validation.validate(s)
 assert report['valid'],report['errors']
 if elements:print('Experimental features:',report['experimental_features'])
@@ -223,6 +245,14 @@ r=db.run(job['id'])
 print(json.dumps({'id':r['id'],'status':r['status'],'stage':r['stage'],'error':r['error'],'metrics':r['result'].get('metrics'),
                   'fields_available':r['result'].get('fields_available'),'termination':r['result'].get('termination'),
                   'mesh_method':(r['result'].get('mesh_summary') or {}).get('method')},indent=2))
+if args.open_surface:
+    leak=(r['result'].get('mesh_summary') or {}).get('leak_check');print('LEAK CHECK',json.dumps(leak))
+    assert leak,'no leak check on an open surface'
+    expected={'bridged':('completed','pass'),'leak':('failed','fail'),'flow':('completed','review'),'sheet':('completed','review')}[args.open_surface]
+    assert (r['status'],leak['status'])==expected,(r['status'],leak['status'],r['error'])
+    if args.open_surface=='leak':
+        assert not (config.DATA/'runs'/r['id']/'logs/solve.log').exists(),'a leaking mesh must not be solved'
+        raise SystemExit(0)
 if r['status']!='completed':
     for finding in r['result'].get('findings') or []:
         if finding.get('status') in ('fail','review','unavailable'):print('FINDING',json.dumps(finding))

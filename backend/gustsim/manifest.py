@@ -150,9 +150,20 @@ def camera_presets(spec, meta):
             'top': preset(lift, -drag), 'bottom': preset(-lift, -drag), 'iso': preset(-drag + side + lift*0.8, lift)}
 
 
+def geometry_label(meta):
+    fidelity = meta.get('geometry_fidelity')
+    return fidelity if fidelity in ('wrapped', 'morphed', 'simplified') else 'imported'
+
+
+def open_surface(spec, meta):
+    """True when the surface has openings and was meshed as it is."""
+    from .leak import closed
+    return bool(meta.get('diagnostics')) and spec.mode == 'external' and not closed(meta)
+
+
 def status_block(run, spec, meta):
     result = run.get('result') or {}
-    return {'geometry': 'wrapped' if meta.get('geometry_fidelity') == 'wrapped' else 'imported',
+    return {'geometry': geometry_label(meta), 'open_surface': open_surface(spec, meta),
             'execution': run.get('status'), 'numerical': result.get('numerical_status', 'unavailable'),
             'validation': result.get('validation_status', 'experimental_validation_pending'),
             'physics_maturity': 'experimental' if capabilities.experimental_used(spec) else 'core',

@@ -211,7 +211,7 @@
       "type": "string"
      },
      "units": {
-      "default": "mm",
+      "default": "auto",
       "title": "Units",
       "type": "string"
      }
@@ -235,7 +235,7 @@
       "type": "string"
      },
      "units": {
-      "default": "mm",
+      "default": "auto",
       "title": "Units",
       "type": "string"
      }
@@ -1115,6 +1115,16 @@
       "title": "Nested Wake Boxes",
       "type": "integer"
      },
+     "open_surfaces": {
+      "default": "refuse",
+      "enum": [
+       "refuse",
+       "as_is",
+       "flow_through"
+      ],
+      "title": "Open Surfaces",
+      "type": "string"
+     },
      "parallel": {
       "default": true,
       "title": "Parallel",
@@ -1473,6 +1483,11 @@
    "Prepare": {
     "additionalProperties": false,
     "properties": {
+     "auto": {
+      "default": false,
+      "title": "Auto",
+      "type": "boolean"
+     },
      "cap_loops": {
       "items": {
        "type": "integer"
@@ -1545,6 +1560,14 @@
       "maximum": 1000000.0,
       "title": "Scale",
       "type": "number"
+     },
+     "split_parts": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 50,
+      "title": "Split Parts",
+      "type": "array"
      },
      "translation": {
       "default": [
@@ -3476,7 +3499,7 @@
   },
   "/api/geometry/import": {
    "post": {
-    "description": "Synchronous import (agents, scripts, small files). The browser uses import-jobs.",
+    "description": "Synchronous import (agents, scripts, small files). The browser uses import-jobs.\nUnits apply to mesh files; auto reads glTF in metres and other mesh formats in millimetres.",
     "operationId": "import_geometry_api_geometry_import_post",
     "requestBody": {
      "content": {
@@ -4051,6 +4074,44 @@
      }
     },
     "summary": "Get Scene"
+   }
+  },
+  "/api/geometry/{identifier}/scene.bin": {
+   "get": {
+    "description": "The same triangles as /scene, a third of the size: a little-endian header length, a JSON\nheader (counts, center, patches), then float32 points, uint32 triangles and int32 groups.",
+    "operationId": "get_scene_binary_api_geometry__identifier__scene_bin_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Get Scene Binary"
    }
   },
   "/api/geometry/{identifier}/wheels/detect": {

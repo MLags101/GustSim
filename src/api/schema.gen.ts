@@ -136,6 +136,7 @@ export interface paths {
         /**
          * Import Geometry
          * @description Synchronous import (agents, scripts, small files). The browser uses import-jobs.
+         *     Units apply to mesh files; auto reads glTF in metres and other mesh formats in millimetres.
          */
         post: operations["import_geometry_api_geometry_import_post"];
         delete?: never;
@@ -349,6 +350,27 @@ export interface paths {
         };
         /** Get Scene */
         get: operations["get_scene_api_geometry__identifier__scene_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/geometry/{identifier}/scene.bin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Scene Binary
+         * @description The same triangles as /scene, a third of the size: a little-endian header length, a JSON
+         *     header (counts, center, patches), then float32 points, uint32 triangles and int32 groups.
+         */
+        get: operations["get_scene_binary_api_geometry__identifier__scene_bin_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1101,7 +1123,7 @@ export interface components {
             file: string;
             /**
              * Units
-             * @default mm
+             * @default auto
              */
             units: string;
         };
@@ -1116,7 +1138,7 @@ export interface components {
             file: string;
             /**
              * Units
-             * @default mm
+             * @default auto
              */
             units: string;
         };
@@ -1633,6 +1655,12 @@ export interface components {
              */
             nested_wake_boxes: number;
             /**
+             * Open Surfaces
+             * @default refuse
+             * @enum {string}
+             */
+            open_surfaces: "refuse" | "as_is" | "flow_through";
+            /**
              * Parallel
              * @default true
              */
@@ -1832,6 +1860,11 @@ export interface components {
         };
         /** Prepare */
         Prepare: {
+            /**
+             * Auto
+             * @default false
+             */
+            auto: boolean;
             /** Cap Loops */
             cap_loops?: number[];
             /**
@@ -1876,6 +1909,8 @@ export interface components {
              * @default 1
              */
             scale: number;
+            /** Split Parts */
+            split_parts?: string[];
             /**
              * Translation
              * @default [
@@ -3319,6 +3354,37 @@ export interface operations {
         };
     };
     get_scene_api_geometry__identifier__scene_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_scene_binary_api_geometry__identifier__scene_bin_get: {
         parameters: {
             query?: never;
             header?: never;

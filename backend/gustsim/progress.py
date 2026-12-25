@@ -34,6 +34,10 @@ def describe(run, root):
     if run['status'] in TERMINAL:
         return {'percent':0,'label':f"{TERMINAL[run['status']]} during {str(run['stage']).replace('_',' ')}",'basis':'stopped','stopped_stage':run['stage']}
     phase=dict(MESH).get(run['stage'],5)
+    if run['kind'] in ('import','prepare'):
+        step=(run.get('result') or {}).get('progress') or {}
+        return {'percent':min(99,100*step['fraction']) if step.get('fraction') is not None else 2,
+                'label':step.get('label') or ('Waiting for the CAD worker' if run['status']=='queued' else 'Starting'),'basis':'current step'}
     detail='Phase estimate; individual phases can take very different amounts of time'
     if run['kind']=='solve' and run['stage'] in ('adjoint_decompose','adjoint','adjoint_reconstruct'):
         progress=design_advice(run,root)
