@@ -5,7 +5,9 @@ from pathlib import Path
 import numpy as np
 from .models import SimulationSpec
 
-NUMBER=r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+# A diverged solver prints nan, -nan or inf. They are values (non-finite ones), not missing columns;
+# the look-arounds keep words that merely contain those letters (solver, field and patch names) out.
+NUMBER=r"(?:[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|(?<![\w.])[-+]?(?:[nN][aA][nN]|[iI][nN][fF](?:inity)?)(?!\w))"
 
 def numeric_rows(path):
     if not path.exists():return []
@@ -41,6 +43,14 @@ def parse_log(text):
         if match:rows.append({"iteration":iteration,"field":match.group(1),"initial":float(match.group(2)),"final":float(match.group(3))})
     return rows
 
+def finite(value):
+    """The same data with every non-finite float replaced by None: NaN is not JSON, and a diverged
+    load has no value to report."""
+    if isinstance(value,dict):return {k:finite(v) for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [finite(v) for v in value]
+    return None if isinstance(value,(float,np.floating)) and not math.isfinite(value) else value
+
+
 def stability(history,key):
     if len(history)<20:return None
     values=np.asarray([h[key] for h in history[-20:]],dtype=float)
@@ -64,6 +74,25 @@ def solve_log(case):
     # The robust numerics profile solves in two stages with separate logs.
     # A free-surface run solves in a single interFoam stage.
     return "\n".join((case/"logs"/name).read_text(errors="replace") for name in ("solve_startup.log","solve.log","free_surface.log") if (case/"logs"/name).exists())
+
+
+def final_stage_log(case):
+    """The log of the stage that produced the reported fields. The first-order start of the robust
+    profile counts only when the second-order stage never ran."""
+    for name in ("solve.log","free_surface.log","solve_startup.log"):
+        path=case/"logs"/name
+        if path.exists():return path.read_text(errors="replace")
+    return ""
+
+
+def early_stop(case):
+    """'user_stopped' or 'time_limit' when the worker ended the solve early, else None."""
+    import json
+    path=case/"results"/"user_stop.json"
+    if not path.exists():return None
+    try:reason=json.loads(path.read_text(encoding="utf-8")).get("reason")
+    except (ValueError,AttributeError,OSError):reason=None
+    return "time_limit" if reason=="time_limit" else "user_stopped"
 
 
 def convergence_assessment(case,spec,history):
@@ -94,15 +123,15 @@ def table_value(rows,window,averaged_values=True):
     rows=[r for r in rows if len(r)>=2]
     if not rows:return None
     if not averaged_values:return rows[-1][1]
-    from .convergence import averaged
-    finite=[r for r in rows if np.isfinite(r[1])]
-    if not finite:return rows[-1][1]
-    mean,_,_=averaged([r[0] for r in finite],[r[1] for r in finite],window)
+    from .transient import averaged
+    usable=[r for r in rows if np.isfinite(r[1])]
+    if not usable:return rows[-1][1]
+    mean,_,_=averaged([r[0] for r in usable],[r[1] for r in usable],window)
     return float(mean)
 
 
 def window_mean(rows,key,window):
-    from .convergence import averaged
+    from .transient import averaged
     values=[r[key] for r in rows if r.get(key) is not None and all(v is not None for v in np.atleast_1d(r[key]))]
     iterations=[r["iteration"] for r in rows if r.get(key) is not None and all(v is not None for v in np.atleast_1d(r[key]))]
     mean,std,basis=averaged(iterations,values,window)
@@ -113,8 +142,10 @@ def analyze(case:Path,spec:SimulationSpec):
     text=solve_log(case)
     residuals=parse_log(text)
     history=force_history(case)
+    # Convergence is a property of the stage that produced the fields, not of an earlier start stage.
+    final=final_stage_log(case)
     last={};last_iteration=None
-    for r in residuals:
+    for r in parse_log(final):
         if r['iteration']!=last_iteration:last={};last_iteration=r['iteration']
         last.setdefault(r['field'],r['initial'])
     free_surface=getattr(spec,"free_surface",None) is not None
@@ -135,7 +166,8 @@ def analyze(case:Path,spec:SimulationSpec):
         transient_stats=analyse(case,spec)
         start=transient_stats["plan"]["start"]
         convergence=convergence_assessment(case,spec,[h for h in history if h["iteration"]<=start]) if history else None
-        window=(transient_stats["window"]["start"],transient_stats["window"]["end"]) if transient_stats.get("window") else (start,None)
+        from .transient import TimeWindow
+        window=TimeWindow((transient_stats["window"]["start"],transient_stats["window"]["end"]) if transient_stats.get("window") else (start,None))
     else:
         convergence=convergence_assessment(case,spec,history) if v2 and history else None
         window=tuple((convergence.get("averaging") or {}).get(k) for k in ("start","end")) if convergence and convergence.get("averaging") else None
@@ -202,11 +234,11 @@ def analyze(case:Path,spec:SimulationSpec):
             check("residuals",False,f"Field residuals remain above target ({spec.solver.residual_target})"+(f"; worst {worst:.2g}" if worst is not None else "")+"; increase iterations or review the mesh")
     else:check("load_stability",steady<0.01 if steady is not None else None,"Force variation below 1% over the last 20 iterations")
     if spec.rotation.enabled and not v2:check("torque_stability",torque_steady<0.01 if torque_steady is not None else None,"Torque variation below 1% over the last 20 iterations")
-    converged="solution converged" in text.lower()
+    converged="solution converged" in final.lower()
     stopped_by=((convergence or {}).get("stop") or {}).get("by")
-    if (case/"results"/"user_stop.json").exists() and stopped_by!="implausible_flow":
-        stopped_by="user_stopped"
-    termination="residual_control" if converged else stopped_by or ("end_time" if time_marching else "iteration_limit")
+    # A run that was ended early says so, whatever else its log reports.
+    early=early_stop(case) if stopped_by!="implausible_flow" else None
+    termination=early or ("residual_control" if converged else stopped_by or ("end_time" if time_marching else "iteration_limit"))
     if transient_stats is not None:
         termination="transient_complete" if transient_stats.get("state") in ("converged","review") else "transient_incomplete"
     elif v2:
@@ -216,7 +248,8 @@ def analyze(case:Path,spec:SimulationSpec):
                   "implausible_flow":"Stopped by the plausibility guard: the peak velocity or the load became physically impossible",
                   "end_time":"Marched to the planned simulated time; whether the loads settled is the load-convergence check",
                   "iteration_limit":"Stopped at the iteration budget before the convergence criteria were met",
-                  "user_stopped":"Stopped at your request before the convergence criteria were met; the loads are averaged over what was solved"}
+                  "user_stopped":"Stopped at your request before the convergence criteria were met; the loads are averaged over what was solved",
+                  "time_limit":"Stopped at the time limit before the convergence criteria were met; the loads are averaged over what was solved"}
         check("solver_termination",termination in ("residual_control","force_convergence","end_time"),messages[termination])
     else:
         term_msg="SIMPLE residual-control convergence reported" if converged else f"Stopped at iteration limit ({spec.solver.iterations} iter) before residual convergence; increase iterations in solver controls"
@@ -274,9 +307,11 @@ def analyze(case:Path,spec:SimulationSpec):
     if transient_stats is not None:
         v2_fields["transient"]={k:transient_stats.get(k) for k in ("state","message","strouhal","dominant_frequency_hz","periods_in_window","window","duration_reached_s")}
         v2_fields["transient"]["coefficients"]={k:(transient_stats.get("statistics") or {}).get(k) for k in ("cd","cl","cs")}
-    return {**v2_fields,"numerical_status":"checks_passed" if numerical else "review_required","validation_status":"experimental_validation_pending",
+    # phi is a volume flux for the incompressible solvers and a mass flux for the compressible ones.
+    flux_fields={"boundary_flux_m3s":{},"boundary_mass_flux_kg_s":fluxes} if compressible is not None else {"boundary_flux_m3s":fluxes}
+    return finite({**v2_fields,"numerical_status":"checks_passed" if numerical else "review_required","validation_status":"experimental_validation_pending",
             "termination":(termination if v2 else "converged" if converged else "iteration_limit_or_unconfirmed"), "findings":findings,"metrics":metrics,
             "residuals":residuals,"history":history,"rotor_history":rotor_history,"components":components,
             'projected_history':projected_history,'rotor_load_history':rotor_load_history,
-            "mass_imbalance":imbalance,"force_variation":steady,"boundary_flux_m3s":fluxes,"boundary_pressure_pa":pressures,
-            "cell_count":int(cell_match.group(1)) if cell_match else None, 'analysis':definitions(spec,metrics,reason)}
+            "mass_imbalance":imbalance,"force_variation":steady,**flux_fields,"boundary_pressure_pa":pressures,
+            "cell_count":int(cell_match.group(1)) if cell_match else None, 'analysis':definitions(spec,metrics,reason)})

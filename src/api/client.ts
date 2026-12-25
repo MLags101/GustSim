@@ -11,6 +11,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Nothing exists at this address, as opposed to a request that could not be answered. */
+export const isMissing = (error: unknown) => error instanceof ApiError && error.status === 404;
+/** Worth asking again: the server was unreachable or busy, not refusing the request. */
+export const isTransient = (error: unknown) => !(error instanceof ApiError) || error.status >= 500 || error.status === 408 || error.status === 429;
+
 export async function api<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   if (isShare) {
     // Offline share bundle: answers come from the embedded documents; nothing can change.

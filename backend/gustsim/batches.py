@@ -4,8 +4,10 @@ Each member is an ordinary simulation (own snapshots, own evidence). Members who
 would be identical share one mesh: the first meshes, the others wait for its review and solve
 on it, which is what makes a speed or RPM sweep cheap.
 """
+import hashlib
 import itertools
 import json
+import math
 import time
 from . import db, mesh_tiers, pipeline, validation, workflow
 from .models import Batch, SimulationSpec
@@ -21,6 +23,36 @@ def assign(data, path, value):
     elif not isinstance(value, (int, float)):
         raise ValueError(f'{path} needs a number')
     data[section][key] = value
+
+
+FLOW_ANGLES = ('flow.alpha_deg', 'flow.beta_deg')
+ALIGNED_DEG = 0.5
+
+
+def follow_flow(base, data):
+    """Turn the wind axes of `data` with its flow angles. Drag is the load along the flow, so a
+    configuration whose drag axis followed the flow must keep doing so at another angle; axes the
+    user pointed elsewhere on purpose stay. The body axes keep the base attitude."""
+    import numpy as np
+    from .models import Flow
+    before = np.asarray(Flow.model_validate({**base['flow'], 'speed': 1}).velocity(), dtype=float)
+    after = np.asarray(Flow.model_validate({**data['flow'], 'speed': 1}).velocity(), dtype=float)
+    references = data['references']
+    drag, lift = (np.asarray(references[k], dtype=float) for k in ('drag_axis', 'lift_axis'))
+    drag, lift = drag/np.linalg.norm(drag), lift/np.linalg.norm(lift)
+    if np.allclose(before, after) or float(drag@before) < math.cos(math.radians(ALIGNED_DEG)):
+        return data
+    axis, cosine = np.cross(before, after), float(before@after)
+    if cosine < -1 + 1e-9:  # reversed flow: half a turn about the lift axis
+        matrix = 2*np.outer(lift, lift) - np.eye(3)
+    else:
+        skew = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        matrix = np.eye(3) + skew + skew@skew/(1 + cosine)
+    if data.get('schema_version', 1) >= 2 and references.get('object_forward') is None:
+        references['object_forward'] = [float(v) for v in -before]
+    references['drag_axis'] = [float(v) for v in matrix@drag]
+    references['lift_axis'] = [float(v) for v in matrix@lift]
+    return data
 
 
 def expand(batch: Batch):
@@ -43,6 +75,8 @@ def expand(batch: Batch):
             members.append((label, values, data))
     out = []
     for label, values, data in members:
+        if any(path in values for path in FLOW_ANGLES):
+            follow_flow(base, data)
         data['name'] = f'{batch.name} · {label}'
         spec = SimulationSpec.model_validate(data)
         if 'environment.ride_height_m' in values:
@@ -81,14 +115,43 @@ def create_mesh_study(batch: Batch, project_id=None):
     return detail(study_id)
 
 
+def member_id(study_id, kind, number):
+    """One simulation per study step: queueing the same step twice returns the first one."""
+    return hashlib.sha256(f'{study_id}:{kind}:{number}'.encode()).hexdigest()[:32]
+
+
+def study_row(study_id):
+    with db.connection() as c:
+        row = c.execute('SELECT spec,error FROM studies WHERE id=?', (study_id,)).fetchone()
+    return (json.loads(row['spec']), row['error']) if row else (None, None)
+
+
+def set_study_error(study_id, message):
+    with db.connection() as c:
+        c.execute('UPDATE studies SET error=? WHERE id=?', (message, study_id))
+
+
+def queue_step(study_id, queue):
+    """Queue the next step of a sequential study. A step that cannot be set up ends the study with
+    its reason on the study page; it is not an error of the finished simulation that led to it."""
+    try:
+        queue()
+    except ValueError as e:
+        set_study_error(study_id, str(e))
+    else:
+        set_study_error(study_id, None)
+
+
 def queue_level(study_id, batch, level, project_id=None):
     spec = level_spec(batch, level)
     report = validation.validate(spec)
+    if not report['valid']:
+        raise ValueError(f'Mesh level {level}: ' + '; '.join(report['errors']))
     plan = {'auto_review': batch.auto_review, 'study_id': study_id, 'label': f'mesh {level}', 'level': level,
             'values': {'mesh.base_cells': spec.mesh.base_cells}, 'mesh_study': True,
             'acknowledged_configuration_id': report['configuration_id'] if batch.acknowledge_review else None}
     return pipeline.create(spec, plan=plan, project_id=project_id or spec.project_id, name=spec.name,
-                           tags=[*batch.tags, f'batch:{study_id[:8]}'])
+                           identifier=member_id(study_id, 'level', level), tags=[*batch.tags, f'batch:{study_id[:8]}'])
 
 
 def study_members(study_id):
@@ -97,7 +160,7 @@ def study_members(study_id):
     return [pipeline.get(i) for i in ids]
 
 
-def mesh_study_state(study_id, definition):
+def mesh_study_state(study_id, definition, error=None):
     from . import mesh_study
     batch = Batch.model_validate(definition)
     settings = batch.mesh_study
@@ -111,6 +174,8 @@ def mesh_study_state(study_id, definition):
                         'numerical': summary.get('numerical_status'),
                         'converged': summary.get('numerical_status') == 'checks_passed'})
     verdict = mesh_study.assess(members, settings.tolerance, settings.max_levels)
+    if error and verdict['state'] == 'continue':
+        verdict = {**verdict, 'state': 'stopped', 'reason': error}
     return {'metric': metric, 'label': mesh_study.METRIC_LABELS.get(metric, metric), 'settings': settings.model_dump(mode='json'),
             'members': members, **verdict, 'measurements': mesh_study.measurements(members, metric, verdict['used'])}
 
@@ -118,16 +183,14 @@ def mesh_study_state(study_id, definition):
 def advance_mesh_study(study_id):
     """Queue the next level when the finished levels do not yet agree. Idempotent: a level is
     queued once (its simulation records the level), so repeated calls after a restart are safe."""
-    with db.connection() as c:
-        row = c.execute('SELECT spec FROM studies WHERE id=?', (study_id,)).fetchone()
-    if row is None:
+    definition, _ = study_row(study_id)
+    if definition is None:
         return None
-    definition = json.loads(row[0])
     state = mesh_study_state(study_id, definition)
     if state['state'] == 'continue':
         level = max([m['level'] or 0 for m in state['members']] + [0]) + 1
-        queue_level(study_id, Batch.model_validate(definition), level)
-        state = mesh_study_state(study_id, definition)
+        queue_step(study_id, lambda: queue_level(study_id, Batch.model_validate(definition), level))
+        state = mesh_study_state(study_id, *study_row(study_id))
     return state
 
 
@@ -143,7 +206,7 @@ def queue_trim_iteration(study_id, batch, iteration, pitch_deg, front, rear, pro
             'values': {'pitch_deg': pitch_deg, 'front_n': front, 'rear_n': rear}, 'trim': True,
             'acknowledged_configuration_id': report['configuration_id'] if batch.acknowledge_review else None}
     return pipeline.create(spec, plan=plan, project_id=project_id or spec.project_id, name=spec.name,
-                           tags=[*batch.tags, f'batch:{study_id[:8]}'])
+                           identifier=member_id(study_id, 'trim', iteration), tags=[*batch.tags, f'batch:{study_id[:8]}'])
 
 
 def create_trim(batch: Batch, project_id=None):
@@ -162,11 +225,12 @@ def create_trim(batch: Batch, project_id=None):
     return detail(study_id)
 
 
-def trim_state(study_id, definition):
+def trim_state(study_id, definition, error=None):
     """Each iteration's attitude, thrusts and measured loads, and the next estimate."""
     from . import trim
     batch = Batch.model_validate(definition)
     base = mesh_tiers.apply(batch.base)
+    n_front, n_rear = trim.groups(base, batch.trim.cg)
     iterations = []
     for simulation in sorted(study_members(study_id), key=lambda s: s['plan'].get('iteration', 0)):
         values = simulation['plan'].get('values') or {}
@@ -177,40 +241,45 @@ def trim_state(study_id, definition):
         if simulation['status'] == 'completed' and run_id:
             metrics = db.run(run_id)['result'].get('metrics') or {}
             if metrics.get('force_n') is not None and metrics.get('moment_nm') is not None:
-                count = len(base.elements.actuator_disks)
-                total = (entry['front_n'] + entry['rear_n'])/2*count
-                entry['next'] = trim.step(base, batch.trim, entry['pitch_deg'], total, metrics['force_n'], metrics['moment_nm'])
+                total = n_front*entry['front_n'] + n_rear*entry['rear_n']
+                entry['next'] = trim.step(base, batch.trim, entry['pitch_deg'], total, metrics['force_n'], metrics['moment_nm'],
+                                          entry['front_n'], entry['rear_n'])
         iterations.append(entry)
-    last = iterations[-1] if iterations else None
+    last, reason = iterations[-1] if iterations else None, None
     if last is None or last['status'] in pipeline.ACTIVE + ('meshing', 'solving', 'postprocessing', 'awaiting_review'):
         state = 'running'
     elif last['status'] != 'completed' or last['next'] is None:
         state = 'stopped'
-    elif last['next']['converged']:
+        reason = f"Iteration {last['iteration']} did not complete with loads; the trim stops here"
+    elif last['next']['converged'] and (last['next']['pitch_balanced'] or not (n_front and n_rear)):
         state = 'trimmed'
+    elif last['next']['converged']:
+        # The same estimate would come back every time: more iterations cannot balance the moment.
+        state = 'stopped'
+        reason = 'The disks cannot cancel the pitching moment with positive thrust, so this configuration has no trimmed state'
     elif len(iterations) >= batch.trim.max_iterations:
         state = 'not_trimmed'
+    elif error:
+        state, reason = 'stopped', error
     else:
         state = 'continue'
-    return {'state': state, 'settings': batch.trim.model_dump(mode='json'), 'iterations': iterations,
+    return {'state': state, 'reason': reason, 'settings': batch.trim.model_dump(mode='json'), 'iterations': iterations,
             'result': last['next'] if last and last['next'] else None,
             'note': 'Trim from steady loads with actuator disks: uniform momentum sources, no blade forces or swirl. '
                     'Ideal induced power is a momentum-theory estimate.'}
 
 
 def advance_trim(study_id):
-    with db.connection() as c:
-        row = c.execute('SELECT spec FROM studies WHERE id=?', (study_id,)).fetchone()
-    if row is None:
+    definition, _ = study_row(study_id)
+    if definition is None:
         return None
-    definition = json.loads(row[0])
     state = trim_state(study_id, definition)
     if state['state'] == 'continue':
         last = state['iterations'][-1]
         guess = last['next']
-        queue_trim_iteration(study_id, Batch.model_validate(definition), last['iteration'] + 1,
-                             guess['pitch_deg'], guess['front_n'], guess['rear_n'])
-        state = trim_state(study_id, definition)
+        queue_step(study_id, lambda: queue_trim_iteration(study_id, Batch.model_validate(definition), last['iteration'] + 1,
+                                                          guess['pitch_deg'], guess['front_n'], guess['rear_n']))
+        state = trim_state(study_id, *study_row(study_id))
     return state
 
 
@@ -266,9 +335,9 @@ def detail(study_id):
            'members': members, 'series': series,
            'shared_meshes': sorted({m['batch']['mesh_from'] for m in members if m['batch'].get('mesh_from')})}
     if definition.get('kind') == 'mesh_study':
-        out['mesh_study'] = mesh_study_state(study_id, definition)
+        out['mesh_study'] = mesh_study_state(study_id, definition, row['error'])
     if definition.get('kind') == 'trim':
-        out['trim'] = trim_state(study_id, definition)
+        out['trim'] = trim_state(study_id, definition, row['error'])
     return out
 
 

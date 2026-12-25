@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link, useLocation } from 'wouter';
-import { ArrowLeft, Check, CircleAlert, Clock, Cpu, Download, Layers3, MemoryStick, Rocket, RotateCw, Wand2 } from 'lucide-react';
-import { post, download } from '../../api/client';
+import { ArrowLeft, Check, CircleAlert, Clock, Cpu, Download, Layers3, MemoryStick, RefreshCw, Rocket, RotateCw, Wand2 } from 'lucide-react';
+import { post, download, isMissing } from '../../api/client';
 import { useHealth } from '../../api/queries';
 import type { Finding, Geometry, Vec3 } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { formatQuantity, significant } from '../../lib/units';
 import { transformMatrix } from '../../lib/euler';
-import { Badge, Check as CheckBox, EmptyState, ExperimentalBadge, Field, Notice, NumberField, QuantityField, Segmented, SelectField, Spinner, Switch, VectorField, cx, toast } from '../../ui';
+import { Badge, Check as CheckBox, EmptyState, ExperimentalBadge, Field, LoadError, Notice, NumberField, QuantityField, Segmented, Spinner, Switch, VectorField, cx, toast, useRadioKeys } from '../../ui';
 import { ViewerFrame } from '../../viewer/ViewerFrame';
 import { useViewerTheme } from '../../viewer/theme';
 import { ComponentList } from './ComponentList';
+import { groupIndex, groupsFor, withPatches, withoutPatches } from './parts';
+import { SurfaceSelect } from './SurfaceSelect';
 import { DesignEditor, DisksEditor, OpeningsEditor, RadiatorsEditor, RotorsEditor, WheelsEditor } from './ElementsEditor';
 import { BatchDialog } from '../batches/BatchDialog';
 import { RotorCard } from './RotorCard';
@@ -57,11 +59,14 @@ function ModelSection({ s, hidden, setHidden, transform, setTransform }: { s: Se
   const intent = s.intent!;
   const [busy, setBusy] = useState('');
   const [candidate, setCandidate] = useState<Geometry | null>(null);
+  // A prepared revision belongs to the model it was made from.
+  useEffect(() => setCandidate(null), [geometry.id]);
   const [wrap, setWrap] = useState({ resolution: 256, gaps: 2 });
   async function prepare(body: Record<string, unknown>, label: string, adopt = false) {
     setBusy(label);
     try {
       const next = await post<Geometry>(`/geometry/${geometry.id}/prepare`, body);
+      if (s.currentGeometryId() !== geometry.id) { toast.info('The model changed meanwhile; the prepared revision was not applied.'); return; }
       if (adopt) { s.switchRevision(next); setTransform({ rotation: [0, 0, 0], scale: 1 }); toast.success('A new geometry revision is in use; the original is kept.'); }
       else setCandidate(next);
     } catch (e) { toast.error(e); } finally { setBusy(''); }
@@ -76,6 +81,12 @@ function ModelSection({ s, hidden, setHidden, transform, setTransform }: { s: Se
       {geometry.geometry_fidelity === 'wrapped' && <Badge tone="warn" title={geometry.wrap?.detail}>Wrapped approximation</Badge>}
     </div>
     <GeometryHealth geometry={geometry} />
+    {s.revision && <Notice tone={s.revision.cleared.length || s.revision.widened ? 'warn' : 'active'} title={s.revision.cleared.length ? 'Some settings did not fit the new revision' : 'The setup follows the new revision'}>
+      {s.revision.moved && <p>Positions, axes and sizes in the setup were moved with the model.</p>}
+      {s.revision.cleared.length > 0 && <p>Cleared: {s.revision.cleared.slice(0, 12).join(', ')}{s.revision.cleared.length > 12 ? ` and ${s.revision.cleared.length - 12} more` : ''}. Set these again where you need them.</p>}
+      {s.revision.widened && <p>Surfaces were merged, so the selection now covers whole merged surfaces. Check the selected parts below.</p>}
+      <button className="btn-secondary btn-sm mt-2" onClick={s.dismissRevision}>Got it</button>
+    </Notice>}
     {geometry.unit_hint && <Notice tone="warn" title="Check the units">
       {geometry.unit_hint.detail} Mesh files carry no units.
       {geometry.unit_hint.suggest && geometry.unit_hint.scale && <div className="mt-2"><button className="btn-primary btn-sm" disabled={!!busy}
@@ -84,7 +95,7 @@ function ModelSection({ s, hidden, setHidden, transform, setTransform }: { s: Se
     {candidate ?<Notice tone="active" title="Prepared revision ready">
       Triangles {geometry.triangles.toLocaleString()} → {candidate.triangles.toLocaleString()}; open edges {geometry.diagnostics.open_edges} → {candidate.diagnostics.open_edges}; {candidate.diagnostics.watertight ? 'closed surface' : 'still open'}.
       {candidate.geometry_fidelity === 'wrapped' && ' This is a wrapped approximation: loads will be computed on the wrap.'}
-      <div className="mt-2 flex gap-2"><button className="btn-primary btn-sm" onClick={() => { s.switchRevision(candidate); setCandidate(null); }}>Use this revision</button><button className="btn-secondary btn-sm" onClick={() => setCandidate(null)}>Keep the original</button></div>
+      <div className="mt-2 flex gap-2"><button className="btn-primary btn-sm" onClick={() => s.switchRevision(candidate)}>Use this revision</button><button className="btn-secondary btn-sm" onClick={() => setCandidate(null)}>Keep the original</button></div>
     </Notice> : <div className="flex flex-wrap gap-2">
       <button className="btn-secondary btn-sm" disabled={!!busy} onClick={() => prepare({ repair: true, component_surfaces: true }, 'Preparing')}><Wand2 size={14} />Prepare for meshing</button>
       <button className="btn-secondary btn-sm" disabled={!!busy} onClick={() => prepare({ repair: true }, 'Repairing')}>Repair only (keep faces)</button>
@@ -126,7 +137,8 @@ function TypeSection({ s }: { s: SetupState }) {
   return <Step n={2} id="guided-setup" title="Simulation type" description="What is being simulated, and in which fluid.">
     <div id="simulation-template" className="space-y-4">
       <Field label="Case">
-        <Segmented label="Case" value={intent.kind} onChange={(kind) => s.setIntent({ kind, speed: kind === 'propeller' ? 0 : kind === 'pipe' ? 1 : 20 })} options={[
+        <Segmented label="Case" value={intent.kind} onChange={(kind) => s.setIntent({ kind, speed: kind === 'propeller' ? 0 : kind === 'pipe' ? 1 : 20,
+          ...(kind !== 'aerodynamics' && intent.fluid === 'multiphase' ? { fluid: 'water' as const } : {}) })} options={[
           { value: 'aerodynamics', label: 'Object in a flow' }, { value: 'propeller', label: 'Rotor / propeller' }, { value: 'pipe', label: 'Internal flow' }]} />
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -197,7 +209,7 @@ function RegimeFields({ s }: { s: SetupState }) {
 function FlowSection({ s }: { s: SetupState }) {
   const intent = s.intent!;
   const geometry = s.geometry.data!;
-  const patches = geometry.patches.map((p) => ({ value: p.name, label: p.name }));
+  const patches = useMemo(() => geometry.patches.map((p) => p.name), [geometry]);
   return <Step n={3} id="incident-flow" title={intent.kind === 'pipe' ? 'Flow through the model' : intent.kind === 'propeller' ? 'Rotor and inflow' : 'Speed and direction'}>
     {intent.kind === 'aerodynamics' && <>
       {isCompressible(intent)
@@ -222,8 +234,8 @@ function FlowSection({ s }: { s: SetupState }) {
     </>}
     {intent.kind === 'pipe' && <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <SelectField label="Inlet surface" value={intent.inlet} onChange={(inlet) => s.setIntent({ inlet })} options={[{ value: '', label: 'Choose the inlet cap' }, ...patches]} />
-        <SelectField label="Outlet surface" value={intent.outlet} onChange={(outlet) => s.setIntent({ outlet })} options={[{ value: '', label: 'Choose the outlet cap' }, ...patches]} />
+        <SurfaceSelect label="Inlet surface" value={intent.inlet} onChange={(inlet) => s.setIntent({ inlet })} names={patches} placeholder="Choose the inlet cap" />
+        <SurfaceSelect label="Outlet surface" value={intent.outlet} onChange={(outlet) => s.setIntent({ outlet })} names={patches} placeholder="Choose the outlet cap" />
       </div>
       <Field label="Driving condition"><Segmented label="Driving condition" value={intent.driving} onChange={(driving) => s.setIntent({ driving })} options={[
         { value: 'speed', label: 'Inlet speed' }, { value: 'flow', label: 'Volume flow' }, { value: 'pressure', label: 'Pressures' }]} /></Field>
@@ -262,7 +274,10 @@ const TIER_TEXT: Record<string, string> = {
 
 function AccuracySection({ s }: { s: SetupState }) {
   const intent = s.intent!;
-  const estimate = s.estimate.data;
+  // Without a setup there is nothing to estimate; the numbers of an earlier one would mislead.
+  const estimate = s.spec ? s.estimate.data : undefined;
+  const outdated = !!estimate && !s.estimate.current;
+  const tiers = useRadioKeys(intent.tier, [{ value: 'basic' }, { value: 'regular' }, { value: 'advanced' }] as { value: Tier }[], (tier) => s.setIntent({ tier }));
   const units = usePreferences((u) => u.units);
   const minutes = (m: number) => m < 60 ? `${Math.max(1, Math.round(m))} min` : `${(m / 60).toFixed(1)} h`;
   return <Step n={5} id="mesh-resolution" title="Accuracy" description="Sets the mesh and solver effort. Estimates calibrate from your past runs on this computer." aside={estimate && <span className="chip">{estimate.basis === 'calibrated' ? `Calibrated · ${estimate.samples} runs` : 'Heuristic estimate'}</span>}>
@@ -270,20 +285,21 @@ function AccuracySection({ s }: { s: SetupState }) {
       {(['basic', 'regular', 'advanced'] as Tier[]).map((tier) => {
         const e = estimate?.tiers.find((t) => t.tier === tier);
         const active = intent.tier === tier;
-        return <button key={tier} role="radio" aria-checked={active} onClick={() => s.setIntent({ tier })}
+        return <button key={tier} {...tiers({ value: tier })} type="button" role="radio" aria-checked={active} onClick={() => s.setIntent({ tier })}
           className={cx('rounded-xl border p-3.5 text-left transition', active ? 'border-accent bg-accent-soft ring-2 ring-accent/30' : 'border-line hover:border-accent/60')}>
           <div className="flex items-center justify-between"><span className="font-semibold capitalize">{tier}</span>{active && <Check size={16} className="text-accent" />}</div>
           <p className="hint mt-1 min-h-[2.5rem]">{TIER_TEXT[tier]}</p>
-          {e ? <dl className="mt-2 space-y-1 text-xs text-ink-2">
+          {e ? <dl className={cx('mt-2 space-y-1 text-xs text-ink-2', outdated && 'opacity-50')} title={outdated ? 'Updating for the current setup' : undefined}>
             <div className="flex items-center gap-1.5"><Layers3 size={13} className="text-muted" />{significant(e.cells.expected / 1e6, 2)} M cells</div>
             <div className="flex items-center gap-1.5"><Clock size={13} className="text-muted" />~{minutes(e.runtime_min.mesh + e.runtime_min.solve + e.runtime_min.post)}</div>
             <div className="flex items-center gap-1.5"><MemoryStick size={13} className="text-muted" />{significant(Math.max(e.memory_gb.mesh, e.memory_gb.solve), 2)} GB</div>
             {e.time_steps != null && <div className="text-muted">≈ {significant(e.time_steps, 2)} time steps</div>}
             {!e.feasible && <div className="text-danger">{e.reason}</div>}
-          </dl> : <div className="mt-2"><Spinner label="Estimating" /></div>}
+          </dl> : <div className="mt-2">{s.estimate.failed || !s.spec ? <span className="hint">{s.spec ? 'No estimate' : s.previewError ? 'Estimated once the setup is complete' : ''}</span> : <Spinner label="Estimating" />}</div>}
         </button>;
       })}
     </div>
+    {s.estimate.failed && <LoadError title="The mesh size could not be estimated" error={s.estimate.error} onRetry={() => s.estimate.refetch()} />}
     <div className="flex items-center gap-2">
       <button className={cx('btn-ghost btn-sm', intent.tier === 'custom' && 'bg-surface-3')} onClick={() => s.setIntent({ tier: 'custom' })}><Cpu size={14} />Custom mesh settings</button>
       {estimate && <span className="hint">Surface cells ≈ {formatQuantity('length', estimate.surface_cell_m, units.length === 'm' ? 'mm' : units.length, 3)} · first layer {formatQuantity('length', estimate.first_layer_m, 'mm', 2)}</span>}
@@ -312,6 +328,13 @@ function FindingRow({ finding }: { finding: Finding }) {
   </li>;
 }
 
+/** The full configuration as text. Built only while open: a large assembly makes it megabytes long. */
+function ConfigurationJson({ value }: { value: unknown }) {
+  const [open, setOpen] = useState(false);
+  return <details className="mt-3" onToggle={(e) => setOpen(e.currentTarget.open)}><summary className="cursor-pointer text-xs font-semibold text-muted">Full configuration (JSON)</summary>
+    {open && <pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-surface-3 p-3 text-[11px]">{JSON.stringify(value, null, 2)}</pre>}</details>;
+}
+
 function ReviewSection({ s }: { s: SetupState }) {
   const spec: any = s.spec;
   const report = s.report;
@@ -322,7 +345,7 @@ function ReviewSection({ s }: { s: SetupState }) {
   const units = usePreferences((u) => u.units);
   const findings = (report?.findings || []).filter((f) => f.status !== 'pass');
   const failing = findings.filter((f) => f.status === 'fail');
-  const canLaunch = !!report?.valid && s.attested.dims && s.acknowledged && !busy;
+  const canLaunch = s.settled && !!report?.valid && s.attested.dims && s.acknowledged && !busy;
   const experimental = report?.physics_maturity === 'experimental';
   async function launch() {
     setBusy(true);
@@ -342,7 +365,8 @@ function ReviewSection({ s }: { s: SetupState }) {
     ['Reference area · length', `${significant(spec.references.area, 4)} m² · ${significant(spec.references.length, 4)} m`],
   ] : [];
   return <Step n={6} id="reference-quantities" title="Review and launch" description="Confirm what GustSim inferred, then start the simulation.">
-    {s.previewError ? <Notice tone="warn" title="Complete the setup">{s.previewError}</Notice> : !spec ? <Spinner label="Building the setup" /> : <>
+    {s.previewUnavailable ? <LoadError title="The setup could not be built" error={s.previewError} onRetry={() => s.preview.refetch()} />
+      : s.previewError ? <Notice tone="warn" title="Complete the setup">{s.previewError}</Notice> : !spec ? <Spinner label="Building the setup" /> : <>
       <dl className="grid gap-x-6 gap-y-1.5 text-sm sm:grid-cols-2">{rows.map(([k, v]) => <div key={k} className="flex justify-between gap-3 border-b border-line py-1"><dt className="text-muted">{k}</dt><dd className="text-right font-medium tabular-nums">{v}</dd></div>)}</dl>
       <details id="domain-fluid-region" className="rounded-xl border border-line px-3 py-2">
         <summary className="cursor-pointer text-sm font-semibold">Reference values and advanced settings</summary>
@@ -354,31 +378,64 @@ function ReviewSection({ s }: { s: SetupState }) {
           <NumberField label="CPU processes" value={s.overrides.processes || spec.solver.processes} step={1} min={1} max={64} onChange={(v) => s.setOverrides({ processes: v })} />
           <NumberField label="Automatic retries on failure" value={s.overrides.auto_retry ?? spec.solver.auto_retry ?? 0} step={1} min={0} max={3} onChange={(v) => s.setOverrides({ auto_retry: v })} hint="Each retry is a new attempt with recorded setting changes." />
         </div>
-        <details className="mt-3"><summary className="cursor-pointer text-xs font-semibold text-muted">Full configuration (JSON)</summary><pre className="mt-2 max-h-72 overflow-auto rounded-lg bg-surface-3 p-3 text-[11px]">{JSON.stringify(report?.resolved_spec || spec, null, 2)}</pre></details>
+        <ConfigurationJson value={(s.settled && report?.resolved_spec) || spec} />
       </details>
-      {report && <div>
+      {s.validationError && <LoadError title="The setup could not be checked" error={s.validationError} onRetry={() => s.validation.refetch()} />}
+      {!report && s.updating && <Spinner label="Checking the setup" />}
+      {report && !s.validationError && <div className={cx(s.updating && 'opacity-60')} aria-busy={s.updating}>
         <div className="mb-2 flex items-center gap-2"><h3 className="label mb-0">Checks</h3>
-          {report.valid ? <Badge tone="good">Ready to mesh</Badge> : <Badge tone="bad">{failing.length} to fix</Badge>}
+          {s.updating ? <Badge tone="active"><RefreshCw size={12} className="animate-spin" />Updating</Badge> : report.valid ? <Badge tone="good">Ready to mesh</Badge> : <Badge tone="bad">{failing.length} to fix</Badge>}
           {experimental && <ExperimentalBadge />}</div>
         {findings.length ? <ul className="space-y-1.5">{findings.map((f, i) => <FindingRow key={f.code + i} finding={f} />)}</ul> : <p className="hint">All checks pass.</p>}
       </div>}
       <div className="space-y-1 rounded-xl border border-line bg-surface-2 p-3">
-        <CheckBox checked={s.attested.dims} onChange={(dims) => s.attest({ dims })}>I checked the model size, the flow direction, the selected parts and the point inside the fluid.</CheckBox>
-        {spec.use_case?.kind !== 'pipe' && <CheckBox checked={s.attested.refs} onChange={(refs) => s.attest({ refs })}>The reference area and length are right for drag and lift coefficients (without this, forces are still reported).</CheckBox>}
-        {s.reviewNeeded && <CheckBox checked={s.acknowledged} onChange={s.acknowledge}>I read the items marked “Review” above{experimental ? ', including the experimental physics,' : ''} and want to continue.</CheckBox>}
+        <CheckBox checked={s.attested.dims} disabled={!s.confirmable} onChange={(dims) => s.attest({ dims })}>I checked the model size, the flow direction, the selected parts and the point inside the fluid.</CheckBox>
+        {spec.use_case?.kind !== 'pipe' && <CheckBox checked={s.attested.refs} disabled={!s.confirmable} onChange={(refs) => s.attest({ refs })}>The reference area and length are right for drag and lift coefficients (without this, forces are still reported).</CheckBox>}
+        {s.reviewNeeded && <CheckBox checked={s.acknowledged} disabled={!s.settled} onChange={s.acknowledge}>I read the items marked “Review” above{experimental ? ', including the experimental physics,' : ''} and want to continue.</CheckBox>}
       </div>
       <div className="flex flex-wrap items-center gap-2" data-tour="launch">
         <button className="btn-primary px-5 py-2.5" disabled={!canLaunch} onClick={launch}><Rocket size={16} />{busy ? 'Starting…' : 'Launch simulation'}</button>
         <button className="btn-secondary" disabled={!canLaunch} onClick={() => setBatching(true)}><Layers3 size={15} />Launch a batch…</button>
-        <button className="btn-secondary" disabled={!report?.valid} onClick={caseOnly}><Download size={15} />Download OpenFOAM case only</button>
+        <button className="btn-secondary" disabled={!s.settled || !report?.valid} onClick={caseOnly}><Download size={15} />Download OpenFOAM case only</button>
         {!health.data?.worker.online && <span className="hint">The compute worker is offline: the simulation will wait in the queue.</span>}
       </div>
-      {!canLaunch && report?.valid && <p className="hint">{!s.attested.dims ? 'Tick the confirmation above to launch.' : !s.acknowledged ? 'Acknowledge the review items to launch.' : ''}</p>}
+      {!canLaunch && report?.valid && <p className="hint">{s.updating ? 'Updating: the checks are catching up with your last change.' : !s.settled ? 'Launch is available once the setup has been checked.' : !s.attested.dims ? 'Tick the confirmation above to launch.' : !s.acknowledged ? 'Acknowledge the review items to launch.' : ''}</p>}
       {batching && <BatchDialog s={s} onClose={() => setBatching(false)} onLaunched={(id) => navigate(`/batches/${id}`)} />}
       <p className="hint">The simulation meshes, checks the mesh (continuing automatically when the mesh has no findings), solves until the forces converge, then builds the results and the PDF report. Completed results are not experimentally validated.</p>
     </>}
   </Step>;
 }
+
+interface DimensionLabel { axis: number; length: number; x: number; y: number; visible: boolean }
+/** Model dimensions drawn over the 3D view. They move with every camera frame, so they hold their
+ *  own state and the rest of the page is not rendered again for each one. */
+function DimensionLabels({ sink }: { sink: RefObject<((labels: DimensionLabel[]) => void) | null> }) {
+  const [labels, setLabels] = useState<DimensionLabel[]>([]);
+  const units = usePreferences((u) => u.units);
+  useEffect(() => { sink.current = setLabels; return () => { sink.current = null; }; }, [sink]);
+  return <>{labels.filter((d) => d.visible).map((d) => <span key={d.axis} className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-md bg-surface/90 px-1.5 py-0.5 text-[11px] font-semibold text-danger shadow-sm" style={{ left: d.x, top: d.y }}>{formatQuantity('length', d.length, units.length, 3)}</span>)}</>;
+}
+
+/** What a duplicated simulation's draft could not take over. */
+function OriginNotice({ s }: { s: SetupState }) {
+  const origin = s.workspace?.origin;
+  if (!origin || (origin.basis === 'spec' && !origin.differs.length)) return null;
+  const shown = origin.differs.slice(0, 8);
+  return <Notice tone="warn" title={`This draft differs from “${origin.name}”`}>
+    {origin.basis === 'spec' ? <>These settings of that simulation could not be carried over: {shown.join(', ')}{origin.differs.length > shown.length ? ` and ${origin.differs.length - shown.length} more` : ''}. Check them before comparing results.</>
+      : origin.basis === 'draft' ? 'Its configuration could not be read as a guided setup, so this starts from the draft it was launched from, which may have changed since.'
+      : 'Its configuration could not be read as a guided setup, so only the model was carried over. Set the flow and elements again.'}
+    <div className="mt-2"><button className="btn-secondary btn-sm" onClick={() => s.update({ origin: undefined })}>Got it</button></div>
+  </Notice>;
+}
+
+function SaveChip({ s }: { s: SetupState }) {
+  const { status, error } = s.saveState;
+  if (status !== 'error') return <span className="chip shrink-0" role="status">{status === 'saved' ? 'Draft · saved' : 'Draft · saving…'}</span>;
+  return <button className="chip shrink-0 border-danger/40 bg-danger-soft text-danger" role="alert" title={`${error}. Click to try again.`} onClick={s.saveNow}><CircleAlert size={13} />Not saved · retry</button>;
+}
+
+const NONE: string[] = [];
 
 export default function SetupPage({ projectId }: { projectId: string }) {
   const s = useSetup(projectId);
@@ -386,20 +443,32 @@ export default function SetupPage({ projectId }: { projectId: string }) {
   const [hidden, setHidden] = useState<string[]>([]);
   const [transform, setTransform] = useState<{ rotation: Vec3; scale: number }>({ rotation: [0, 0, 0], scale: 1 });
   const [showDomain, setShowDomain] = useState(false);
-  const [dims, setDims] = useState<{ axis: number; length: number; x: number; y: number; visible: boolean }[]>([]);
+  const labels = useRef<((labels: DimensionLabel[]) => void) | null>(null);
+  const showLabels = useCallback((next: DimensionLabel[]) => labels.current?.(next), []);
   const geometry = s.geometry.data;
   const intent = s.intent;
   const spec: any = s.spec;
-  const groupsOf = (names: string[]) => (geometry?.patches || []).filter((p) => names.includes(p.name)).map((p) => p.group);
+  // Hidden parts and an unapplied rotation belong to the model they were set on.
+  useEffect(() => { setHidden([]); setTransform({ rotation: [0, 0, 0], scale: 1 }); }, [geometry?.id]);
+  const groups = useMemo(() => groupIndex(geometry), [geometry]);
+  const patches = intent?.patches || NONE;
+  const selectedGroups = useMemo(() => groupsFor(groups, patches), [groups, patches]);
+  const hiddenGroups = useMemo(() => groupsFor(groups, hidden), [groups, hidden]);
+  const elements = s.overrides.elements;
+  const highlightGroups = useMemo(() => groupsFor(groups, [...(elements?.wheels || []).filter((w) => w.rotating).flatMap((w) => w.patches), ...(elements?.rotating_zones || []).flatMap((z) => z.patches)]), [groups, elements?.wheels, elements?.rotating_zones]);
   const matrix = useMemo(() => (transform.scale !== 1 || transform.rotation.some((v) => v) ? transformMatrix(transform.rotation, transform.scale) : null), [transform]);
   const units = usePreferences((u) => u.units);
   useEffect(() => {
-    useAgentBridge.getState().publish({ projectId, geometry: geometry || null, spec: s.spec, report: s.report || null, setIntent: (change) => s.setIntent(change as any),
+    useAgentBridge.getState().publish({ projectId, geometry: geometry || null, spec: s.spec, report: s.report || null, updating: !!intent && !s.previewCurrent && !s.previewError, setIntent: (change) => s.setIntent(change as any),
       attest: s.attest, acknowledge: s.acknowledge, launch: s.launch });
   });
   useEffect(() => () => useAgentBridge.getState().publish(null), []);
 
-  if (s.project.isError) return <EmptyState title="This setup was not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>;
+  if (s.project.isError && !s.workspace) return isMissing(s.project.error)
+    ? <EmptyState title="This setup was not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>
+    : <div className="mx-auto w-full max-w-xl p-6"><LoadError title="The setup could not be opened" error={s.project.error} onRetry={() => s.project.refetch()} /></div>;
+  const draft: any = s.project.data?.workspace;
+  if (!s.workspace && s.project.data && !draft?.geometry_id && !draft?.spec?.geometry_id) return <EmptyState title="This draft has no model"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>;
   if (!s.workspace) return <div className="grid flex-1 place-items-center"><Spinner label="Opening the setup" /></div>;
   const flowVector = spec ? flowDirection(spec.flow.alpha_deg, spec.flow.beta_deg) : [1, 0, 0];
   const pick = (group: number, modifiers: { shift: boolean }, position: Vec3 | null) => {
@@ -416,21 +485,20 @@ export default function SetupPage({ projectId }: { projectId: string }) {
     }
     const patch = geometry?.patches.find((p) => p.group === group);
     if (!patch || !intent) return;
-    s.setIntent({ patches: intent.patches.includes(patch.name) ? intent.patches.filter((n) => n !== patch.name) : [...intent.patches, patch.name] });
+    s.setIntent({ patches: intent.patches.includes(patch.name) ? withoutPatches(intent.patches, [patch.name]) : withPatches(intent.patches, [patch.name]) });
   };
   const steps: [string, string][] = [['geometry-diagnostics', 'Model'], ['guided-setup', 'Type'], ['incident-flow', 'Flow'], ['rotating-region', 'Elements'], ['mesh-resolution', 'Accuracy'], ['reference-quantities', 'Launch']];
   return <div className="flex min-h-[32rem] flex-col lg:h-[calc(100dvh-3.5rem)] lg:flex-row">
     <div className="relative h-[48vh] shrink-0 lg:h-auto lg:min-w-0 lg:flex-1">
       <ViewerFrame className="absolute inset-0" bounds={geometry?.bounds} flow={flowVector} lift={spec?.references.lift_axis}
-        geometry={s.scene.data ? { scene: s.scene.data, selectedGroups: groupsOf(intent?.patches || []), hiddenGroups: groupsOf(hidden), onPick: pick, matrix,
-          highlightGroups: groupsOf([...(s.overrides.elements?.wheels || []).filter((w) => w.rotating).flatMap((w) => w.patches), ...(s.overrides.elements?.rotating_zones || []).flatMap((z) => z.patches)]),
+        geometry={s.scene.data ? { scene: s.scene.data, selectedGroups, hiddenGroups, onPick: pick, matrix, highlightGroups,
           colors: { neutral: theme.neutral, selected: intent?.kind === 'propeller' ? theme.highlight : theme.selected, highlight: theme.highlight } } : null}
         overlays={geometry && spec ? { flow: spec.flow, rotation: spec.rotation, domain: showDomain ? spec.domain : null, bounds: geometry.bounds, dimensions: true, color: [0.98, 0.45, 0.33],
           ground: spec.environment?.ground && spec.environment.ground !== 'none' ? { up: [0, 0, 1], offset: Math.max(intent?.ride_height_m || 0, 0) } : null,
           boxes: (spec.elements?.porous || []).map((p: any) => ({ center: p.center, axis: p.axis, up: p.up, size: [p.thickness_m, p.width_m, p.height_m] })) } : null}
-        onDimensionLabels={setDims}
+        onDimensionLabels={showLabels}
         toolbar={<label className="flex items-center gap-2 rounded-xl border border-line bg-surface/95 px-2.5 py-1.5 text-xs font-semibold shadow-sm backdrop-blur"><input type="checkbox" checked={showDomain} onChange={(e) => setShowDomain(e.target.checked)} />Wind tunnel</label>}>
-        {dims.filter((d) => d.visible).map((d) => <span key={d.axis} className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-md bg-surface/90 px-1.5 py-0.5 text-[11px] font-semibold text-danger shadow-sm" style={{ left: d.x, top: d.y }}>{formatQuantity('length', d.length, units.length, 3)}</span>)}
+        <DimensionLabels sink={labels} />
         {geometry && <div className="pointer-events-none absolute bottom-3 right-3 rounded-xl border border-line bg-surface/95 px-3 py-2 text-xs shadow-sm backdrop-blur">
           <div className="eyebrow mb-0.5">Model dimensions</div>
           {['X', 'Y', 'Z'].map((axis, i) => <div key={axis} className="flex justify-between gap-4 tabular-nums"><span className={['text-axis-x', 'text-axis-y', 'text-axis-z'][i] + ' font-bold'}>{axis}</span><span>{formatQuantity('length', geometry.dimensions[i] * transform.scale, units.length, 4)}</span></div>)}
@@ -445,7 +513,7 @@ export default function SetupPage({ projectId }: { projectId: string }) {
         <div className="flex items-center gap-2">
           <Link href="/" className="btn-ghost btn-icon" aria-label="Back to simulations"><ArrowLeft size={18} /></Link>
           <input className="input border-transparent bg-transparent px-2 py-1 text-base font-semibold hover:border-line focus:bg-surface" value={s.name} onChange={(e) => s.setName(e.target.value)} aria-label="Simulation name" maxLength={120} />
-          <span className="chip shrink-0">Draft · saved</span>
+          <SaveChip s={s} />
         </div>
         <nav className="flex gap-1 overflow-x-auto scrollbar-thin" aria-label="Setup steps">
           {steps.map(([anchor, label], i) => <button key={anchor} className="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold text-muted hover:bg-surface-3 hover:text-ink"
@@ -454,7 +522,10 @@ export default function SetupPage({ projectId }: { projectId: string }) {
         </nav>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3 pb-24 scrollbar-thin sm:p-4">
-        {!geometry || !intent ? <Spinner label="Loading the model" /> : <>
+        {s.geometry.isError && !geometry ? <LoadError title="The model could not be loaded" error={s.geometry.error} onRetry={() => s.geometry.refetch()} />
+          : s.scene.isError && !s.scene.data ? <LoadError title="The model's surfaces could not be loaded" error={s.scene.error} onRetry={() => s.scene.refetch()} /> : null}
+        {!geometry || !intent ? !s.geometry.isError && !s.scene.isError && <Spinner label="Loading the model" /> : <>
+          <OriginNotice s={s} />
           <ModelSection s={s} hidden={hidden} setHidden={setHidden} transform={transform} setTransform={setTransform} />
           <TypeSection s={s} />
           <FlowSection s={s} />

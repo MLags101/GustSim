@@ -7,6 +7,7 @@ network or language model is involved.
 """
 import hashlib
 import json
+import re
 from collections import deque
 import numpy as np
 
@@ -222,14 +223,25 @@ class Engine:
                   'area_m2': {'value': float(self.area[mask].sum()), 'unit': 'm²'}},
                  anchor, ['surface', 'pressure_cloud'], 'Cp', [-1, 1], 'Base pressure in steady RANS is sensitive to wake modelling.')
 
+    def index_of(self, part, names):
+        """Part index of one entry of the load table. CAD components are the `part_<index>` groups,
+        so equally named components stay apart; a named group matches only an unambiguous part."""
+        match = re.fullmatch(r'part_(\d+)', part.get('group') or '')
+        if match and self.part_names.get(int(match.group(1))) == part['name']:
+            return int(match.group(1))
+        found = names.get(part['name'], [])
+        return found[0] if len(found) == 1 else None
+
     def part_ranking(self):
         parts = [p for p in self.forces.get('parts', []) if p.get('share_of_drag') is not None]
         if len(parts) < 2:
             return
         ranked = sorted(parts, key=lambda p: -p['share_of_drag'])[:THRESHOLDS['part_ranking_v1']['top']]
-        names = {v: k for k, v in self.part_names.items()}
+        names = {}
+        for index, name in self.part_names.items():
+            names.setdefault(name, []).append(index)
         for i, part in enumerate(ranked):
-            index = names.get(part['name'])
+            index = self.index_of(part, names)
             mask = self.f['part_index'] == index if index is not None else np.zeros(len(self.area), bool)
             if not mask.any():
                 continue
@@ -240,7 +252,7 @@ class Engine:
                      {'drag_n': {'value': part['wind']['drag_n'], 'unit': 'N'}, 'share_of_drag': {'value': part['share_of_drag'], 'unit': '1'}},
                      anchor, ['surface'], 'Cp', [-1, 1], 'Part loads include interference from neighbouring parts.')
         for i, part in enumerate(p for p in parts if p['wind']['drag_n'] < 0):
-            index = names.get(part['name'])
+            index = self.index_of(part, names)
             mask = self.f['part_index'] == index if index is not None else np.zeros(len(self.area), bool)
             if mask.any():
                 self.add('part_ranking_v1', 10+i, 'drag', 'info', 'measured', f"'{part['name']}' produces thrust",
@@ -344,17 +356,20 @@ class Engine:
             largest = max(np.unique(labels), key=lambda label: self.area[np.flatnonzero(mask)[labels == label]].sum())
             chosen = np.zeros(len(self.area), bool)
             chosen[np.flatnonzero(mask)[labels == largest]] = True
+        # N per metre of displacement and m² of surface: the region's change is the sum over its faces.
         weights = self.area[chosen]
-        mean = float(np.sum(sens[chosen] * weights) / max(weights.sum(), 1e-300))
-        per_mm = mean * 0.001
+        area = float(weights.sum())
+        per_mm = float(np.sum(sens[chosen] * weights)) * 0.001
+        mean = per_mm / 0.001 / max(area, 1e-300)
         objective = self.spec.design.objective
         span = float(max(abs(np.nanmin(sens[finite])), abs(np.nanmax(sens[finite]))))
         self.add('design_advice_v1', 0, 'design', 'suggestion', 'heuristic',
                  f'Moving inward here is predicted to reduce {objective}',
-                 f'A 1 mm inward move of this region is predicted to change {objective} by {per_mm:.3g} N. '
+                 f'A 1 mm inward move of this region ({area:.3g} m²) is predicted to change {objective} by {per_mm:.3g} N. '
                  f'Blue on the sensitivity map is inward; red is outward. The estimate is the face sensitivity '
-                 f'({mean:.3g} N/m) times 0.001.',
-                 {'delta_n_per_mm': {'value': per_mm, 'unit': 'N'}, 'sensitivity_n_per_m': {'value': mean, 'unit': 'N/m'}},
+                 f'(mean {mean:.3g} N/m³) summed over the region\'s area, times 0.001 m.',
+                 {'delta_n_per_mm': {'value': per_mm, 'unit': 'N'}, 'sensitivity_n_per_m3': {'value': mean, 'unit': 'N/m³'},
+                  'area_m2': {'value': area, 'unit': 'm²'}},
                  self.anchor(chosen), ['surface'], 'sensitivity', [-span, span],
                  f'{("Laminar" if self.spec.flow.turbulence == "laminar" else "Frozen k–ω SST")} adjoint. '
                  'This is a linear prediction, not a finite-difference check and not an experimental result. '

@@ -7,7 +7,7 @@ import type { ArrayInfo, CameraPreset, Forces, Layer, Manifest, Run } from '../.
 import { COLORMAPS, type ColormapId } from '../../lib/colormaps';
 import { formatQuantity, significant } from '../../lib/units';
 import { usePreferences } from '../../state/preferences';
-import { EmptyState, FloatCard, InfoTip, Pills, Segmented, Switch, cx, toast } from '../../ui';
+import { EmptyState, FloatCard, InfoTip, Notice, Pills, Segmented, Switch, cx, toast } from '../../ui';
 import { prefetch } from '../../viewer/data';
 import { Legend } from '../../viewer/Legend';
 import { ViewerFrame } from '../../viewer/ViewerFrame';
@@ -57,9 +57,27 @@ export const defaultFlowState = (manifest?: Manifest | null): FlowState => {
 };
 
 /** View settings per run survive switching results sections. */
-const useFlowStore = create<{ byRun: Record<string, FlowState>; save: (runId: string, state: FlowState) => void }>((set) => ({
-  byRun: {}, save: (runId, state) => set((s) => ({ byRun: { ...s.byRun, [runId]: state } })),
+export const useFlowStore = create<{ byRun: Record<string, FlowState>; change: (runId: string, change: Partial<FlowState>, initial: FlowState) => void }>((set) => ({
+  // Merged into the stored state, not into what the caller last rendered: the slice sweep's timer
+  // and a click can land in the same frame.
+  byRun: {}, change: (runId, change, initial) => set((s) => ({ byRun: { ...s.byRun, [runId]: { ...(s.byRun[runId] || initial), ...change } } })),
 }));
+
+/** Queue the results package of a finished solve (again). An attempt already waiting is reused. */
+export function useBuildPackage(runId: string | null) {
+  const client = useQueryClient();
+  const [building, setBuilding] = useState(false);
+  async function build() {
+    if (!runId) return;
+    setBuilding(true);
+    try {
+      await post(`/runs/${runId}/package`);
+      toast.info('The results package is being built; the 3D results appear when it finishes.');
+      await Promise.all([client.invalidateQueries({ queryKey: ['simulation'] }), client.invalidateQueries({ queryKey: ['run', runId] })]);
+    } catch (e) { toast.error(e); } finally { setBuilding(false); }
+  }
+  return { building, build };
+}
 
 function rangeFor(info: ArrayInfo | undefined, state: FlowState, field: string): [number, number] | null {
   if (!info?.range) return null;
@@ -148,27 +166,19 @@ function ResultsCard({ run, forces }: { run: Run; forces: Forces | null }) {
   </FloatCard>;
 }
 
-export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; manifest: Manifest | null; legacy: boolean; forces?: Forces | null }) {
+export function FlowTab({ run, manifest, legacy, forces = null, problem = null }: { run: Run; manifest: Manifest | null; legacy: boolean; forces?: Forces | null;
+  /** Why there is no manifest when waiting will not bring one. */
+  problem?: { title: string; detail?: string | null; label: string; retry: () => void } | null }) {
   const stored = useFlowStore((s) => s.byRun[run.id]);
-  const save = useFlowStore((s) => s.save);
+  const change = useFlowStore((s) => s.change);
   const state = stored || defaultFlowState(manifest);
-  const set = (change: Partial<FlowState>) => save(run.id, { ...state, ...change });
+  const set = (next: Partial<FlowState>) => change(run.id, next, defaultFlowState(manifest));
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [panel, setPanel] = useState(() => typeof window === 'undefined' || window.innerWidth >= 900);
   const viewer = useRef<ViewportHandle | null>(null);
-  const client = useQueryClient();
-  const [building, setBuilding] = useState(false);
-  async function buildPackage() {
-    setBuilding(true);
-    try {
-      await post(`/runs/${run.id}/package`);
-      toast.info('The results package is being built; the 3D results appear when it finishes.');
-      client.invalidateQueries({ queryKey: ['simulation'] });
-      client.invalidateQueries({ queryKey: ['run', run.id] });
-    } catch (e) { toast.error(e); setBuilding(false); }
-  }
+  const { building, build: buildPackage } = useBuildPackage(run.id);
   const theme = useViewerTheme();
   // Transient animation: which frame layer is shown, and playback. Kept outside FlowState so a
   // frame step swaps values in place instead of rebuilding the layer list.
@@ -282,6 +292,8 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
     return out;
   }, [manifest, legacy, state, range[0], range[1], theme.dark, sectionItem?.url, animated?.id, shownRakes.map((r) => r.id).join(), subsample, vortex?.id, noiseLayer?.id, water?.id, shock?.id]);
 
+  if (!manifest && !legacy && problem) return <div className="mx-auto max-w-xl p-6 pt-20"><Notice tone="bad" title={problem.title}>{problem.detail}
+    {!isShare && <div className="mt-2"><button className="btn-secondary btn-sm" disabled={building} onClick={problem.retry}>{problem.label}</button></div>}</Notice></div>;
   if (!manifest && !legacy) return <EmptyState icon={<Wind size={22} />} title="Results are being packaged">Surface fields, clouds, streamlines and sections appear when the results package completes.</EmptyState>;
   const fieldInfo = surfaceInfo || { name: state.field, unit: state.field === 'pressure_pa' ? 'Pa' : '1', label: FIELD_NAMES[state.field] } as ArrayInfo;
   const flow = manifest?.reference.frames.wind.drag;
@@ -327,7 +339,7 @@ export function FlowTab({ run, manifest, legacy, forces = null }: { run: Run; ma
       {probe && probe.value !== null && <div className="pointer-events-none absolute z-10 rounded-lg border border-line bg-surface/95 px-2.5 py-1.5 text-xs shadow-sm" style={{ left: probe.screen.x + 14, top: probe.screen.y + 14 }}>
         <div className="font-semibold tabular-nums">{significant(probe.value, 4)} {unitOf(probe.layerId)}</div>
         {probe.position && <div className="text-muted tabular-nums">({probe.position.map((v) => significant(v, 3)).join(', ')}) m</div>}
-        {probe.partIndex != null && manifest?.parts[probe.partIndex] && <div className="text-muted">{manifest.parts[probe.partIndex].name}</div>}
+        {probe.partIndex != null && <div className="text-muted">{manifest?.parts.find((p) => p.index === probe.partIndex)?.name}</div>}
       </div>}
     </ViewerFrame>
 

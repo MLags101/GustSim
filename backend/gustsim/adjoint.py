@@ -478,28 +478,36 @@ def morph_surfaces(case):
 def summarise(faces, spec, adjoint_run=None):
     """design.json. The map itself lives on the surface as the `sensitivity` array.
 
-    `sensitivity` is the solver's face sensitivity, dJ/dn in N/m of inward normal displacement
-    (OpenFOAM boundary normal, into the body). Negative (blue) predicts a lower objective when
-    the surface moves inward; positive (red) when it moves outward. A 1 mm estimate is the
-    value times 0.001 and is a linear adjoint prediction, not a measured change.
+    `sensitivity` is the change of the objective force per metre of inward normal displacement
+    (OpenFOAM boundary normal, into the body) and per square metre of surface, N/m^3. The v2606
+    sources fix this: objectiveForce divides the kinematic force by 0.5 UInf^2 Aref, and
+    sensitivitySurface divides each face's derivative by its area; the results package restores
+    the q*A factor. Negative (blue) predicts a lower objective when the surface moves inward;
+    positive (red) when it moves outward. Moving a region by 1 mm changes the objective by the sum
+    of value * face area * 0.001: a linear adjoint prediction, not a measured change.
     """
     import numpy as np
     treatment = turbulence_treatment(spec)
     values = np.asarray(faces.get('sensitivity', []), float) if faces else np.asarray([])
-    finite = values[np.isfinite(values)] if values.size else values
+    usable = np.isfinite(values)
+    finite = values[usable] if values.size else values
     summary = None
     if finite.size:
-        inward = finite[finite < 0]
+        inward = finite < 0
+        area = np.asarray(faces['area'], float)[usable] if 'area' in faces else None
         summary = {
             'faces': int(finite.size),
-            'min_n_per_m': float(finite.min()),
-            'max_n_per_m': float(finite.max()),
-            'mean_inward_delta_n_per_mm': float(inward.mean() * 0.001) if inward.size else None,
+            'min_n_per_m3': float(finite.min()),
+            'max_n_per_m3': float(finite.max()),
+            'inward_area_m2': float(area[inward].sum()) if area is not None else None,
+            'inward_delta_n_per_mm': float((finite[inward]*area[inward]).sum() * 0.001) if area is not None and inward.any() else None,
+            # Earlier names carried the wrong unit (N/m, and an area mean called N per mm).
+            'min_n_per_m': None, 'max_n_per_m': None, 'mean_inward_delta_n_per_mm': None,
         }
     limitations = (
         f'{treatment} adjoint, objective {spec.design.objective}. Blue is a predicted decrease for a 1 mm inward '
-        'move and red for a 1 mm outward move. The 1 mm figure is a linear estimate from the face sensitivity '
-        '(N/m times 0.001). It is not a finite-difference check and it is not an experimental result.'
+        'move and red for a 1 mm outward move. The 1 mm figure is a linear estimate: the face sensitivity '
+        '(N/m³) times face area, summed, times 0.001 m. It is not a finite-difference check and it is not an experimental result.'
     )
     return {
         'schema': 'gustsim.design/1',

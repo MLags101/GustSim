@@ -33,8 +33,8 @@ class Watcher:
     def __call__(self, elapsed=None):
         return None
 
-    def user_stop(self):
-        self.stopped = True
+    def user_stop(self, reason='user'):
+        self.stopped = reason
 
 
 def test_finish_request_writes_the_stop_file_and_records_the_user_stop(tmp_path):
@@ -46,7 +46,7 @@ def test_finish_request_writes_the_stop_file_and_records_the_user_stop(tmp_path)
     assert (tmp_path / 'gustsim.stop').exists()
     assert 'Abort: stop file found' in (tmp_path / 'logs/solve.log').read_text()
     assert json.loads((tmp_path / 'results/user_stop.json').read_text())['stage'] == 'solve'
-    assert watcher.stopped
+    assert watcher.stopped == 'user'
 
 
 def test_a_case_without_the_stop_hook_runs_to_its_end(tmp_path):

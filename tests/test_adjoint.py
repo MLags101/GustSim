@@ -114,7 +114,7 @@ def test_design_summary_and_insight_quote_a_one_millimetre_move():
         'sensitivity': np.array([-100.0, -80.0, 20.0]),
     }
     summary = adjoint.summarise(faces, spec, {'fields': ['faceSensNormalgustsim']})
-    assert summary['available'] and summary['summary']['min_n_per_m'] == -100
+    assert summary['available'] and summary['summary']['min_n_per_m3'] == -100
     assert summary['turbulence'] == 'laminar'
     found = insights.generate(faces, spec)
     advice = [item for item in found['insights'] if item['rule'] == 'design_advice_v1']

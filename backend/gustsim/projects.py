@@ -23,6 +23,19 @@ def save(identifier,body):
 def read(identifier):
     target=path(identifier)
     if not target.is_file():raise KeyError('Simulation not found')
-    return json.loads(target.read_text(encoding='utf-8'))
+    try:return json.loads(target.read_text(encoding='utf-8'))
+    except ValueError as e:raise ValueError('This draft file is damaged and cannot be opened. It is kept in the data volume.') from e
+
 def listing():
-    return sorted([{k:v for k,v in json.loads(p.read_text(encoding='utf-8')).items() if k!='workspace'} for p in (config.DATA/'projects').glob('*.json')],key=lambda r:r['updated'],reverse=True)
+    """Every draft without its workspace. An unreadable file is listed as such: it must not hide the others."""
+    records=[]
+    for p in (config.DATA/'projects').glob('*.json'):
+        try:
+            data=json.loads(p.read_text(encoding='utf-8'))
+            records.append({'id':data['id'],'name':data['name'],'updated':float(data['updated']),**{k:v for k,v in data.items() if k not in ('workspace','id','name','updated')}})
+        except FileNotFoundError:continue
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):
+            try:updated=p.stat().st_mtime
+            except OSError:continue
+            records.append({'id':p.stem,'name':'Unreadable draft','updated':updated,'archived':False,'unreadable':True})
+    return sorted(records,key=lambda r:r['updated'],reverse=True)

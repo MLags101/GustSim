@@ -8,7 +8,7 @@ import type { Project, Simulation } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { formatQuantity, significant } from '../../lib/units';
 import { evidence, toneClass } from '../../lib/evidence';
-import { Badge, Card, Dialog, EmptyState, ExperimentalBadge, Segmented, Spinner, cx, toast } from '../../ui';
+import { Badge, Card, Dialog, EmptyState, ExperimentalBadge, LoadError, Segmented, Spinner, cx, toast } from '../../ui';
 import { NewSimulationDialog } from './NewSimulationDialog';
 import { startTour } from '../onboarding/tour';
 
@@ -156,6 +156,7 @@ export function DashboardPage() {
           <button className="btn-ghost btn-sm ml-auto" onClick={() => setSelected([])}>Clear</button>
         </div>}
         {simulations.isLoading ? <div className="p-10 text-center"><Spinner /></div>
+          : simulations.isError && !simulations.data ? <div className="p-5"><LoadError title="The simulations could not be loaded" error={simulations.error} onRetry={() => simulations.refetch()}> Your results are kept; this tries again automatically.</LoadError></div>
           : rows.length === 0 ? <EmptyState icon={<Wind size={22} />} title={all.length ? 'No simulations match these filters' : 'Your next simulation starts here'}
             actions={!all.length && <button className="btn-primary" onClick={() => setCreating(true)}><Plus size={16} />New simulation</button>}>
             {!all.length && 'Import a STEP, IGES, STL, OBJ or glTF model, or try a sample. The model never leaves this computer.'}
@@ -169,7 +170,7 @@ export function DashboardPage() {
               <tbody>{rows.map((s) => <tr key={s.id} className="cursor-pointer hover:bg-surface-2" onClick={() => navigate(`/simulations/${s.id}`)}>
                 <td onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select ${s.name}`} checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
                 <td><div className="flex items-center gap-3"><Thumbnail simulation={s} className="h-10 w-16 shrink-0" />
-                  <div className="min-w-0"><div className="truncate font-semibold text-ink">{s.name}</div>
+                  <div className="min-w-0"><Link href={`/simulations/${s.id}`} onClick={(e) => e.stopPropagation()} className="block truncate font-semibold text-ink hover:text-accent-ink">{s.name}</Link>
                     <div className="mt-0.5 flex flex-wrap gap-1">{s.experimental.length > 0 && <ExperimentalBadge />}{s.tags.map((t) => <span key={t} className="chip">{t}</span>)}</div></div></div></td>
                 <td><div>{USE_CASE[s.setup_summary.use_case] || s.setup_summary.use_case}</div><div className="hint">{s.setup_summary.fluid} · {formatQuantity('speed', s.setup_summary.speed_m_s, usePreferences.getState().units.speed, 3)}</div></td>
                 <td className="capitalize">{s.setup_summary.tier}</td>

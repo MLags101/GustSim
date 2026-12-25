@@ -112,6 +112,12 @@ def rotor_loads_by_iteration(case, spec):
     return out
 
 
+def json_safe(data):
+    """A diverging solver prints nan and inf, which are not JSON: they become null."""
+    from .quality import finite
+    return finite(data)
+
+
 def history(case, spec, after=-1.0, limit=5000):
     """Full residual and load histories from the solver's own tables (all restart segments)."""
     forces, residuals = [], []
@@ -123,7 +129,7 @@ def history(case, spec, after=-1.0, limit=5000):
     for path, rows in segments(case, 'postProcessing/residuals/*/solverInfo.dat'):
         columns = residual_columns(path)
         residuals += [residual_row(columns, values, line) for values, line in rows if values[0] > after]
-    return forces[::max(1, len(forces)//limit)], residuals[::max(1, len(residuals)//limit)]
+    return json_safe(forces[::max(1, len(forces)//limit)]), json_safe(residuals[::max(1, len(residuals)//limit)])
 
 
 class SolveMonitor:
@@ -139,7 +145,7 @@ class SolveMonitor:
         self.pending_forces, self.pending_residuals = [], []
         self.columns = None
         self.stop_requested = False
-        self.stopped_by_user = False
+        self.stopped_early = None
         # While held (the first-order startup stage of the robust profile) loads are recorded but
         # no stop is requested: the reported solution must come from the final numerics.
         self.hold = False
@@ -157,10 +163,10 @@ class SolveMonitor:
         self.marching = time_marching(spec)
         self.force_steps = self.peak_steps = 0
 
-    def user_stop(self):
-        """The user asked to keep the current solution; the solver is already being stopped."""
+    def user_stop(self, reason='user'):
+        """The solver is already being stopped, by the user or by the time limit."""
         self.stop_requested = True
-        self.stopped_by_user = True
+        self.stopped_early = 'time_limit' if reason == 'time_limit' else 'user_stopped'
 
     def restart_detection(self):
         """Start convergence detection afresh (after the robust startup stage)."""
@@ -246,10 +252,10 @@ class SolveMonitor:
 
     def publish(self):
         if self.pending_residuals:
-            db.event(self.run_id, {'type': 'residuals', 'stage': 'solve', 'rows': self.pending_residuals[-200:]})
+            db.event(self.run_id, {'type': 'residuals', 'stage': 'solve', 'rows': json_safe(self.pending_residuals[-200:])})
             self.pending_residuals = []
         if self.pending_forces:
-            db.event(self.run_id, {'type': 'forces', 'stage': 'solve', 'rows': self.pending_forces[-200:]})
+            db.event(self.run_id, {'type': 'forces', 'stage': 'solve', 'rows': json_safe(self.pending_forces[-200:])})
             self.pending_forces = []
         if self.enabled:
             window = self.detector.window()
@@ -257,11 +263,11 @@ class SolveMonitor:
                      'detected_at': self.detector.detected_at, 'averaging_start': window[0] if window else None,
                      'iteration': self.detector.iterations[-1] if self.detector.iterations else None,
                      'cap': self.detector.cap}
-            db.event(self.run_id, state)
+            db.event(self.run_id, json_safe(state))
             # Progress reporting reads this small file instead of the event log.
             live = self.case / 'results' / 'convergence_live.json'
             live.parent.mkdir(parents=True, exist_ok=True)
-            live.write_text(json.dumps(state), encoding='utf-8')
+            live.write_text(json.dumps(json_safe(state)), encoding='utf-8')
 
     def finish(self, final_iteration=None):
         """Write results/convergence.json; also used without early stop (post-hoc)."""
@@ -270,8 +276,8 @@ class SolveMonitor:
         by = None
         if self.guard.verdict:
             by = 'implausible_flow'
-        elif self.stopped_by_user:
-            by = 'user_stopped'
+        elif self.stopped_early:
+            by = self.stopped_early
         elif self.stop_requested:
             by = 'runaway_stopped' if self.detector.state == 'runaway' else 'force_convergence'
         summary = self.detector.summary(stop_by=by, final_iteration=final_iteration)
@@ -279,7 +285,7 @@ class SolveMonitor:
                             'factor': self.guard.factor, 'verdict': self.guard.verdict}
         target = self.case / 'results' / 'convergence.json'
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(summary, indent=2), encoding='utf-8')
+        target.write_text(json.dumps(json_safe(summary), indent=2), encoding='utf-8')
         return summary
 
 

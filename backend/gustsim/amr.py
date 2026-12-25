@@ -10,6 +10,8 @@ import struct
 from pathlib import Path
 
 THRESHOLD = 0.5
+# Width of the refined band on each side of the indicator surface, in cells of the refined level.
+BAND_CELLS = 4
 
 
 def mask(omega, length, speed, threshold=THRESHOLD):
@@ -19,11 +21,12 @@ def mask(omega, length, speed, threshold=THRESHOLD):
 
 
 def distance_and_level(spec):
-    """Refinement band, in metres, and the snappy level applied inside it."""
+    """Refinement band, in metres, and the snappy level applied inside it. The band is a few cells
+    of that level: a width in background cells would fill most of the domain near the body."""
     extent = max(b - a for a, b in zip(spec.domain.minimum, spec.domain.maximum))
     spacing = extent / max(spec.mesh.base_cells, 1)
     level = min(max(spec.mesh.surface_level, 1), 6)
-    return spacing * 4, level
+    return BAND_CELLS * spacing / 2**level, level
 
 
 def cycles_done(runs):
@@ -34,6 +37,11 @@ def cycles_done(runs):
 def _pending_mesh(identifier, runs):
     solved = {run.get('parent_id') for run in runs if run['kind'] == 'solve'}
     return [run for run in runs if run['kind'] == 'mesh' and run.get('simulation_id') == identifier and run['id'] not in solved]
+
+
+def ended_early(run):
+    """The user or the time limit ended this solve: its fields are not a basis for refinement."""
+    return bool(run.get('finish')) or (run.get('result') or {}).get('termination') in ('user_stopped', 'time_limit')
 
 
 def action(simulation, runs):
@@ -49,6 +57,8 @@ def action(simulation, runs):
     if not solves or cycles_done(runs) >= budget:
         return None
     latest = solves[-1]
+    if ended_early(latest):
+        return None
     indicators = [run for run in runs if run['kind'] == 'amr_indicator' and run.get('parent_id') == latest['id']]
     if not indicators:
         return ('indicator', latest)

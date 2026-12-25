@@ -28,6 +28,42 @@ def vector(v):
     return '(' + ' '.join(f'{x:.12g}' for x in v) + ')'
 
 
+class TimeWindow(tuple):
+    """An averaging window (start, end) on physical time. Adaptive steps are unequal, so means over
+    it weight each sample by the time it covers; iteration windows weight every sample the same."""
+
+
+def time_weights(times):
+    """Time covered by each sample: the step that led to it (the first takes the second's step)."""
+    t = np.asarray(times, float)
+    if len(t) < 2:
+        return np.ones(len(t))
+    steps = np.maximum(np.diff(t), 0.0)
+    steps = np.concatenate([steps[:1], steps])
+    return steps if steps.sum() > 0 else np.ones(len(t))
+
+
+def weighted(values, weights):
+    """(mean, standard deviation) of samples with the given weights."""
+    y = np.asarray(values, float)
+    w = np.asarray(weights, float).reshape((-1,) + (1,)*(y.ndim - 1))
+    mean = (y*w).sum(axis=0)/w.sum()
+    return mean, np.sqrt(((y - mean)**2*w).sum(axis=0)/w.sum())
+
+
+def averaged(iterations, values, window):
+    """convergence.averaged, time-weighted when the window is a TimeWindow."""
+    from .convergence import averaged as unweighted
+    if not isinstance(window, TimeWindow) or not len(iterations):
+        return unweighted(iterations, values, window)
+    x, y = np.asarray(iterations, float), np.asarray(values, float)
+    mask = (x >= window[0]) & (x <= (window[1] if window[1] is not None else np.inf))
+    if not mask.any():
+        return unweighted(iterations, values, window)
+    mean, std = weighted(y[mask], time_weights(x)[mask])
+    return mean, std, 'window_mean'
+
+
 def domain_length(spec):
     direction = np.asarray(spec.flow.velocity(), float)
     direction = direction/max(np.linalg.norm(direction), 1e-12)
@@ -214,14 +250,16 @@ def analyse(case, spec):
     # Adaptive time steps: resample on a uniform grid at the median step.
     dt = float(np.median(np.diff(tw)))
     grid = np.arange(tw[0], tw[-1], dt)
+    # Adaptive steps are unequal: every mean is over time, not over samples.
+    weights = time_weights(t)[window]
+    halfway = tw <= 0.5*(tw[0] + tw[-1])
     q_area = series['q_area']
     floor = 0.02*q_area if q_area > 0 else 1e-9
     stats, spectra = {}, {}
     for key in ('drag_n', 'lift_n', 'side_n'):
         values = series[key][window]
-        mean, std = float(values.mean()), float(values.std())
-        half = len(values)//2
-        first, second = float(values[:half].mean()), float(values[half:].mean())
+        mean, std = (float(v) for v in weighted(values, weights))
+        first, second = (float(weighted(values[half], weights[half])[0]) for half in (halfway, ~halfway))
         stats[key] = {'mean': mean, 'std': std, 'rms_fluctuation': std, 'min': float(values.min()), 'max': float(values.max()),
                       'half_window_change': abs(second - first)/max(abs(mean), floor)}
         uniform = np.interp(grid, tw, values)

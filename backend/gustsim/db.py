@@ -153,9 +153,13 @@ def event(identifier, payload):
         c.execute("INSERT INTO events(run_id,created,payload) VALUES(?,?,?)", (identifier, time.time(), json.dumps(payload)))
 
 
+EVENT_BATCH = 1000
+
+
 def events(identifier, after=0):
+    """At most EVENT_BATCH events; a full batch means there may be more after its last id."""
     with connection() as c:
-        return [{"id": r[0], **json.loads(r[1])} for r in c.execute("SELECT id,payload FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT 1000", (identifier, after))]
+        return [{"id": r[0], **json.loads(r[1])} for r in c.execute("SELECT id,payload FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?", (identifier, after, EVENT_BATCH))]
 
 
 def claim(lanes=None):

@@ -7,8 +7,8 @@ Coefficients exist only when a freestream speed and confirmed reference quantiti
 import itertools
 import json
 import numpy as np
-from .convergence import averaged
-from .quality import latest_table
+from .quality import finite, latest_table
+from .transient import TimeWindow, averaged
 
 
 def free_stream(spec):
@@ -50,7 +50,7 @@ def window_of(case):
         try:
             window = json.loads(transient.read_text(encoding='utf-8')).get('window')
             if window:
-                return (window['start'], window['end'])
+                return TimeWindow((window['start'], window['end']))
         except (ValueError, KeyError):
             pass
     path = case/'results'/'convergence.json'
@@ -221,7 +221,7 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                  'points': [{'speed_m_s': float(v), 'drag_n': 0.5*rho*v*v*coefficients['cda_m2'],
                              'power_w': 0.5*rho*v**3*coefficients['cda_m2']} for v in speeds], 'measured': []}
     last = rows[-1]
-    return {'schema': 'gustsim.forces/1',
+    return finite({'schema': 'gustsim.forces/1',
             'averaging': {'method': basis, 'start': window[0] if window else None, 'end': window[1] if window else None,
                           'samples': samples, 'basis': 'force_convergence' if window else 'trailing_mean'},
             'frames': {'wind': {'axes': {k: v.tolist() for k, v in wind.items()}, 'total': wind_block},
@@ -231,4 +231,4 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                           'density': rho, 'confirmed': confirmed, **free_stream(spec)},
             'frontal_area_m2': frontal_area, 'parts': parts, 'parts_sum_check': parts_check, 'speed_curve': curve,
             'last_iteration': {'iteration': last['iteration'], 'force_n': project(last['total'], wind)},
-            'unavailable': unavailable}
+            'unavailable': unavailable})

@@ -88,6 +88,10 @@ def mesh_identity(spec):
     if s.elements.actuator_disks:
         # The disk's cells and refinement shape the mesh; its thrust does not (trim iterations reuse it).
         data['disks'] = [d.model_dump(mode='json', include={'name', 'center', 'axis', 'diameter_m', 'thickness_m'}) for d in s.elements.actuator_disks]
+    if s.time.sliding_mesh:
+        # The rotor cylinder is snapped as a faceZone the interface is made from; a steady MRF
+        # mesh has none. Present only when used, so recorded identities stay valid.
+        data['sliding_mesh'] = True
     if s.compressible is not None:
         # Supersonic shock refinement follows the Mach cone, so the Mach number shapes the mesh.
         data['compressible'] = {'regime': s.compressible.regime,

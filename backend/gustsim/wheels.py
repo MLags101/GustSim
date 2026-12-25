@@ -22,6 +22,20 @@ def leaf_parts(meta, mesh, groups):
     return out
 
 
+def surface_moments(mesh, mask):
+    """Area centroid and area-weighted covariance of the selected faces. Exact integrals over the
+    triangles, so an uneven tessellation (a fine hub, a coarse tread) does not bias them."""
+    triangles = mesh.triangles[mask]
+    area = mesh.area_faces[mask]
+    if not area.sum() > 0:
+        return None
+    centres = triangles.mean(axis=1)
+    centroid = (centres*area[:, None]).sum(axis=0)/area.sum()
+    corners, centres = triangles - centroid, centres - centroid
+    second = np.einsum('f,fki,fkj->ij', area/12, corners, corners) + np.einsum('f,fi,fj->ij', area*9/12, centres, centres)
+    return centroid, second/area.sum()
+
+
 def detect(identifier, forward=(1, 0, 0), up=(0, 0, 1)):
     meta = db.geometry(identifier)
     mesh, groups = geometry.load(identifier)
@@ -39,10 +53,17 @@ def detect(identifier, forward=(1, 0, 0), up=(0, 0, 1)):
         points = mesh.vertices[np.unique(mesh.faces[mask])]
         if len(points) < 12:
             continue
-        center = points.mean(axis=0)
-        centered = points - center
-        values, vectors = np.linalg.eigh(np.cov(centered.T))
+        moments = surface_moments(mesh, mask)
+        if moments is None:
+            continue
+        center, covariance = moments
+        values, vectors = np.linalg.eigh(covariance)
         axis = vectors[:, 0]
+        # Middle of the extents along the axle and across the disk: the geometric centre of a wheel
+        # even with spokes, a one-sided hub or a brake disk on one side of it.
+        reach = (points - center)@vectors
+        center = center + vectors@((reach.min(axis=0) + reach.max(axis=0))/2)
+        centered = points - center
         large = values[1:]
         reasons, score = [], 0.0
         disk = abs(large[0] - large[1]) / max(large.max(), 1e-12) < 0.15

@@ -70,6 +70,9 @@ MIGRATIONS = [
         # 1 = the user asked the running solve to write its current iteration and go on to results.
         'ALTER TABLE runs ADD COLUMN finish INTEGER NOT NULL DEFAULT 0',
     ]),
+    (8, 'why a sequential study stopped', [
+        'ALTER TABLE studies ADD COLUMN error TEXT',
+    ]),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -8,7 +8,7 @@ from .foam_elements import (POROUS_CELLS_ACROSS, effective_boundaries, porous_ef
 def _mean(case, name, columns, window):
     """Window mean of volFieldValue columns (rows: time, U x y z, p)."""
     from .quality import latest_table
-    from .convergence import averaged
+    from .transient import averaged
     rows = [r for r in latest_table(case, f'postProcessing/{name}/*/volFieldValue.dat') if len(r) >= columns.stop]
     if not rows:
         return None

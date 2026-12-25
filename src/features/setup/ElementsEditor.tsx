@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CircleDot, Fan, Plus, Spline, Trash2, Waves, Wind } from 'lucide-react';
 import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
+import { useLatest } from '../../lib/latest';
 import { significant } from '../../lib/units';
 import { ExperimentalBadge, NumberField, Segmented, SelectField, Spinner, Switch, VectorField, cx, toast } from '../../ui';
+import { SurfaceSelect, matchSurfaces } from './SurfaceSelect';
+import { withPatches } from './parts';
 import type { DesignBoxDraft, DiskElement, ElementsDraft, OpeningElement, PorousElement, SetupState, ZoneElement } from './useSetup';
 
 function ElementCard({ icon, title, children, actions }: { icon: React.ReactNode; title: string; children: React.ReactNode; actions?: React.ReactNode }) {
@@ -15,8 +18,7 @@ function ElementCard({ icon, title, children, actions }: { icon: React.ReactNode
 
 function useElements(s: SetupState) {
   const elements: ElementsDraft = s.overrides.elements || {};
-  const set = (change: Partial<ElementsDraft>) => s.setOverrides({ elements: { ...elements, ...change } });
-  return [elements, set] as const;
+  return [elements, s.setElements] as const;
 }
 
 export function WheelsEditor({ s }: { s: SetupState }) {
@@ -25,16 +27,20 @@ export function WheelsEditor({ s }: { s: SetupState }) {
   const geometry = s.geometry.data!;
   const intent = s.intent!;
   const wheels = elements.wheels || [];
+  const requests = useLatest(geometry.id);
   async function detect() {
+    const current = requests.begin();
     setBusy(true);
     try {
       const travel = intent.direction;
       const found = await post<any>(`/geometry/${geometry.id}/wheels/detect`, { forward: travel, up: [0, 0, 1] });
+      if (!current()) return;
       if (!found.candidates.length) { toast.info('No wheel-shaped parts found. Wheels need to be separate parts (bodies) in the model.'); return; }
       const detected = found.candidates.map((c: any, i: number) => ({ name: `wheel${i + 1}`, patches: c.patches, center: c.center, axis: c.axis, radius: c.radius, rotating: true }));
-      s.setOverrides({ elements: { ...elements, wheels: detected }, front_axle: found.front_axle || null, rear_axle: found.rear_axle || null });
+      set({ wheels: detected });
+      s.setOverrides({ front_axle: found.front_axle || null, rear_axle: found.rear_axle || null });
       toast.success(`${found.candidates.length} wheels found${found.wheelbase_m ? `, wheelbase ${significant(found.wheelbase_m, 3)} m` : ''}.`);
-    } catch (e) { toast.error(e); } finally { setBusy(false); }
+    } catch (e) { if (current()) toast.error(e); } finally { setBusy(false); }
   }
   return <ElementCard icon={<CircleDot size={16} />} title="Rotating wheels" actions={<button className="btn-secondary btn-sm" disabled={busy || intent.ground === 'none' || !intent.ground} onClick={detect}>{busy ? <Spinner label="Detecting" /> : 'Detect wheels'}</button>}>
     {(intent.ground || 'none') === 'none' ? <p className="hint">Choose “On ground” under Simulation type to add wheels.</p>
@@ -98,13 +104,16 @@ export function DisksEditor({ s }: { s: SetupState }) {
   const [reason, setReason] = useState<string | null>(null);
   const update = (i: number, change: Partial<DiskElement>) => set({ actuator_disks: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
   const up = ((s.spec as any)?.references?.object_up || [0, 0, 1]) as Vec3;
+  const requests = useLatest(geometry.id);
   async function detect() {
+    const current = requests.begin();
     setBusy(true); setReason(null);
     try {
       const found = await post<{ disks: { name: string; center: Vec3; axis: Vec3; diameter_m: number }[]; reason: string | null; note?: string }>(`/geometry/${geometry.id}/motor-detect`, { up });
+      if (!current()) return;
       if (!found.disks.length) setReason(found.reason || 'No motors found');
-      else { set({ actuator_disks: found.disks.map((d) => ({ ...d, thrust_n: list[0]?.thrust_n ?? 2 })) }); toast.success(`${found.disks.length} motors found. ${found.note || ''}`); }
-    } catch (e) { toast.error(e); } finally { setBusy(false); }
+      else { set((now) => ({ actuator_disks: found.disks.map((d) => ({ ...d, thrust_n: now.actuator_disks?.[0]?.thrust_n ?? 2 })) })); toast.success(`${found.disks.length} motors found. ${found.note || ''}`); }
+    } catch (e) { if (current()) toast.error(e); } finally { setBusy(false); }
   }
   const center = geometry.bounds[0].map((v, i) => (v + geometry.bounds[1][i]) / 2) as Vec3;
   const size = Math.max(...geometry.bounds[1].map((v, i) => v - geometry.bounds[0][i]));
@@ -137,13 +146,13 @@ const OPENING_KINDS: { value: OpeningElement['kind']; label: string; unit: strin
 export function OpeningsEditor({ s }: { s: SetupState }) {
   const [elements, set] = useElements(s);
   const list = elements.openings || [];
-  const patches = s.geometry.data!.patches.map((p) => p.name);
-  const free = patches.filter((p) => !list.some((o) => o.patch === p));
+  const geometry = s.geometry.data!;
+  const free = useMemo(() => { const taken = new Set(list.map((o) => o.patch)); return geometry.patches.flatMap((p) => (taken.has(p.name) ? [] : [p.name])); }, [geometry, elements.openings]);
   const update = (i: number, change: Partial<OpeningElement>) => set({ openings: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
   return <ElementCard icon={<Wind size={16} />} title="Flow openings" actions={<button className="btn-secondary btn-sm" disabled={!free.length} onClick={() => set({ openings: [...list, { patch: free[0], kind: 'outflow_flow_rate', value: 0.05 }] })}><Plus size={13} />Add</button>}>
     {!list.length && <p className="hint">Intakes, grilles and exhausts: a surface of the model where air leaves or enters with a set flow, speed or pressure. Openings are excluded from the measured walls.</p>}
     {list.map((o, i) => { const unit = OPENING_KINDS.find((k) => k.value === o.kind)?.unit; return <div key={i} className="grid grid-cols-[1fr_1fr_7rem_auto] items-end gap-2">
-      <SelectField label="Surface" value={o.patch} onChange={(patch) => update(i, { patch })} options={[o.patch, ...free].map((p) => ({ value: p, label: p }))} />
+      <SurfaceSelect label="Surface" value={o.patch} onChange={(patch) => update(i, { patch })} names={[o.patch, ...free]} />
       <SelectField label="Condition" value={o.kind} onChange={(kind) => update(i, { kind })} options={OPENING_KINDS.map(({ value, label }) => ({ value, label }))} />
       <NumberField label={unit || ''} value={o.value} onChange={(value) => update(i, { value })} />
       <button className="mb-2 text-muted hover:text-danger" aria-label="Remove opening" onClick={() => set({ openings: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
@@ -158,15 +167,32 @@ export function RotorsEditor({ s }: { s: SetupState }) {
   const geometry = s.geometry.data!;
   const [patches, setPatches] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const claimed = new Set([...intent.patches, ...list.flatMap((z) => z.patches)]);
+  const [query, setQuery] = useState('');
+  const requests = useLatest(geometry.id);
+  // Ticked surfaces belong to this model; a new revision has its own names.
+  useEffect(() => setPatches([]), [geometry.id]);
+  const free = useMemo(() => {
+    const claimed = new Set([...intent.patches, ...(elements.rotating_zones || []).flatMap((z) => z.patches)]);
+    return geometry.patches.flatMap((p) => (claimed.has(p.name) ? [] : [p.name]));
+  }, [geometry, intent.patches, elements.rotating_zones]);
+  // Ticked surfaces stay in view whatever the search text is.
+  const shown = useMemo(() => withPatches(patches, matchSurfaces(free, query)), [free, query, patches]);
   async function add() {
     if (!patches.length) { toast.info('Tick the surfaces of the additional rotor first.'); return; }
+    const current = requests.begin();
     setBusy(true);
     try {
       const fit = await post<any>(`/geometry/${geometry.id}/rotor-detect`, { patches });
-      const zone: ZoneElement = { name: `rotor${list.length + 2}`, origin: fit.origin, axis: fit.axis, rpm: intent.rpm, radius: fit.radius, length: fit.length, blade_radius: fit.blade_radius, patches };
-      set({ rotating_zones: [...list, zone] }); setPatches([]);
-    } catch (e) { toast.error(e); } finally { setBusy(false); }
+      if (!current()) return;
+      const zone: Omit<ZoneElement, 'name'> = { origin: fit.origin, axis: fit.axis, rpm: intent.rpm, radius: fit.radius, length: fit.length, blade_radius: fit.blade_radius, patches };
+      set((now) => {
+        const zones = now.rotating_zones || [], names = new Set(zones.map((z) => z.name));
+        let n = zones.length + 2;
+        while (names.has(`rotor${n}`)) n++;
+        return { rotating_zones: [...zones, { name: `rotor${n}`, ...zone }] };
+      });
+      setPatches([]);
+    } catch (e) { if (current()) toast.error(e); } finally { setBusy(false); }
   }
   const update = (i: number, change: Partial<ZoneElement>) => set({ rotating_zones: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
   return <ElementCard icon={<Fan size={16} />} title="Additional rotors">
@@ -178,8 +204,9 @@ export function RotorsEditor({ s }: { s: SetupState }) {
     </div>)}
     <details><summary className="cursor-pointer text-sm font-semibold text-ink-2">Add another rotor</summary>
       <p className="hint my-2">Tick its surfaces (not already rotating), then fit a region around them. Rotating regions must not overlap.</p>
-      <div className="max-h-40 space-y-0.5 overflow-y-auto">{geometry.patches.filter((p) => !claimed.has(p.name)).map((p) => <label key={p.name} className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={patches.includes(p.name)} onChange={() => setPatches((v) => (v.includes(p.name) ? v.filter((x) => x !== p.name) : [...v, p.name]))} />{p.name}</label>)}</div>
+      {free.length > 20 && <input className="input mb-2 py-1.5" placeholder={`Search ${free.length.toLocaleString()} surfaces`} aria-label="Search surfaces for another rotor" value={query} onChange={(e) => setQuery(e.target.value)} />}
+      <div className="max-h-40 space-y-0.5 overflow-y-auto">{shown.map((name) => <label key={name} className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={patches.includes(name)} onChange={() => setPatches((v) => (v.includes(name) ? v.filter((x) => x !== name) : [...v, name]))} />{name}</label>)}</div>
       <button className={cx('btn-secondary btn-sm mt-2')} disabled={busy} onClick={add}><Plus size={13} />Fit region and add</button>
     </details>
   </ElementCard>;

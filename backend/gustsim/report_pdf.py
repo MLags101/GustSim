@@ -27,6 +27,29 @@ def fmt(value, unit='', digits=4):
     return f'{text} {unit}'.strip()
 
 
+def solver_text(spec):
+    """The OpenFOAM applications that produced the results, as the run executed them."""
+    unsteady = spec.time.mode == 'transient'
+    if spec.compressible is not None:
+        from .foam_compressible import application
+        name = application(spec)
+    elif spec.free_surface is not None:
+        name = 'interFoam'
+    elif unsteady and spec.time.sliding_mesh:
+        name = 'pimpleFoam (sliding mesh)'
+    else:
+        name = 'simpleFoam, then pimpleFoam' if unsteady else 'simpleFoam'
+    return f'OpenFOAM {name} (OpenCFD v2606)'
+
+
+def turbulence_text(spec):
+    laminar = spec.flow.turbulence == 'laminar'
+    # interFoam marches with local time steps towards a steady wave pattern, so it counts as steady.
+    if spec.time.mode == 'transient' and spec.free_surface is None:
+        return 'Laminar (time-accurate)' if laminar else 'k–ω SST (unsteady RANS)'
+    return 'Laminar (steady)' if laminar else 'k–ω SST (RANS, steady)'
+
+
 class Report:
     def __init__(self, run, spec, meta, case):
         import matplotlib
@@ -116,13 +139,12 @@ class Report:
                 ['Motion', f"{spec.flow.speed:.4g} m/s ({spec.flow.speed*3.6:.4g} km/h)"],
                 ['Fluid', f"{spec.fluid.name}, ρ = {spec.fluid.density:.4g} kg/m³, μ = {spec.fluid.dynamic_viscosity:.4g} Pa·s"],
                 ['Ground', spec.environment.ground],
-                ['Turbulence model', ('k–ω SST (unsteady RANS)' if spec.flow.turbulence != 'laminar' else 'Laminar (time-accurate)') if self.transient
-                 else ('k–ω SST (RANS, steady)' if spec.flow.turbulence != 'laminar' else 'Laminar (steady)')],
+                ['Turbulence model', turbulence_text(spec)],
                 ['Accuracy tier', spec.mesh.tier], ['Cells', fmt(self.result.get('cell_count'))],
                 ['Reference area', fmt(spec.references.area, 'm²')], ['Reference length', fmt(spec.references.length, 'm')],
                 ['Frontal area', fmt(forces.get('frontal_area_m2'), 'm²')],
                 ['Blockage', f"{forces['blockage']['ratio']*100:.2f} %" if forces.get('blockage') else '—'],
-                ['Solver', 'OpenFOAM simpleFoam, then pimpleFoam (OpenCFD v2606)' if self.transient else 'OpenFOAM simpleFoam (OpenCFD v2606)'],
+                ['Solver', solver_text(spec)],
                 ['Convergence', (self.transient or {}).get('message') or (self.convergence or {}).get('message', '—')]]
         self.table(figure, [0.07, 0.45, 0.86, 0.47], rows, ['Project detail', 'Value'], [0.3, 0.7])
         self.paragraph(figure, 0.07, 0.4, 'Disclaimer. This report presents a numerical solution of a mathematical model. '
@@ -143,10 +165,13 @@ class Report:
         if not forces:
             self.paragraph(figure, 0.07, 0.9, 'Force tables are unavailable for this run.')
             return
+        def kgf(value):
+            return None if value is None else value/9.80665
+
         def rows(frame, labels):
             block = forces['frames'][frame]['total']
             return [[label, fmt(block['pressure_n'][key], 'N'), fmt(block['viscous_n'][key], 'N'), fmt(block['force_n'][key], 'N'),
-                     fmt(block['force_n'][key]/9.80665, 'kgf')] for key, label in labels]
+                     fmt(kgf(block['force_n'][key]), 'kgf')] for key, label in labels]
         self.table(figure, [0.07, 0.75, 0.86, 0.17], rows('wind', [('drag', 'Drag (Fx)'), ('side', 'Side (Fy)'), ('lift', 'Lift (Fz)')]),
                    ['Wind-tunnel frame', 'Pressure', 'Friction', 'Total', 'Total'])
         self.table(figure, [0.07, 0.58, 0.86, 0.17], rows('object', [('x', 'X'), ('y', 'Y'), ('z', 'Z')]),

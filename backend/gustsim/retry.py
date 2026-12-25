@@ -36,14 +36,26 @@ def plan(kind, spec, error, result, root):
     summary = (result or {}).get('mesh_summary') or {}
     codes = {f['code']: f['status'] for f in summary.get('findings', [])}
     solve_log = _log(root, 'solve.log')
-    if 'memory ceiling' in text or 'Killed' in _log(root, 'meshing.log')[-2000:]:
+    # The kernel's out-of-memory killer ends a process with signal 9 (exit code 137 from a shell or
+    # mpirun). That is not divergence: robust numerics at the same size would be killed again.
+    killed = re.search(r'exit code (137|-9)\b', text) or any(re.search(r'\bKilled\b|signal 9\b', _log(root, name)[-2000:])
+                                                             for name in ('meshing.log', 'solve.log', 'solve_startup.log', 'transient.log'))
+    if 'memory ceiling' in text or killed:
         changes.append(_set(new, ('mesh', 'parallel'), True))
         changes.append(_set(new, ('mesh', 'max_cells'), max(10000, int(spec['mesh']['max_cells']*0.8))))
         return 'The process ran out of memory; mesh in parallel with a smaller cell budget', changes, new, 'mesh' if kind != 'case' else kind
     if codes.get('mesh_boundaries') == 'fail':
-        level = min(10, int(spec['mesh'].get('body_level') or 0) + 1)
-        changes.append(_set(new, ('mesh', 'body_level'), level))
-        return 'Surfaces disappeared from the mesh; refine around the body', changes, new, 'mesh'
+        # Finer cells at the surface keep thin parts. The refinement box around the body only helps
+        # when it is finer than the surface level, so raising it alone often changed nothing.
+        for name, limit in (('surface_level', 6), ('feature_level', 7)):
+            current = int(spec['mesh'].get(name) or 1)
+            if current < limit:
+                changes.append(_set(new, ('mesh', name), current + 1))
+        if int(spec['mesh'].get('body_level') or 0) > int(spec['mesh'].get('surface_level') or 0):
+            changes.append(_set(new, ('mesh', 'body_level'), min(10, int(spec['mesh']['body_level']) + 1)))
+        if not changes:
+            return None
+        return 'Surfaces disappeared from the mesh; refine the surface', changes, new, 'mesh'
     if codes.get('mesh_quality') == 'fail':
         changes.append(_set(new, ('mesh', 'quality_profile'), 'relaxed'))
         changes.append(_set(new, ('mesh', 'layers'), max(0, int(spec['mesh']['layers']) - 1)))

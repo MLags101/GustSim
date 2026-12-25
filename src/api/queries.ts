@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { api } from './client';
+import { api, isMissing } from './client';
+import { subscribeRunEvents } from './runEvents';
 import type { BatchDetail, BatchSummary, Capabilities, CompareResult, Convergence, Estimate, Forces, Geometry, Health, Insights, Manifest, MonitorData, Project, TransientStats, Run, Sample, SceneData, Simulation, Spec, ValidationReport } from './types';
 
 export const queryClient = new QueryClient({
@@ -32,6 +33,13 @@ export const qk = {
 const ACTIVE = new Set(['queued', 'running', 'generating', 'meshing', 'solving', 'postprocessing']);
 export const isActive = (status?: string) => !!status && ACTIVE.has(status);
 
+/** Polling that survives an API restart: a request that failed is asked again, whether or not
+ *  something was loaded before. A 404 is an answer and is not repeated. */
+export function pollInterval(state: { data?: unknown; status: string; error?: unknown }, active: number | false): number | false {
+  if (active) return active;
+  return state.status === 'error' && !isMissing(state.error) ? 5000 : false;
+}
+
 export function useHealth() {
   return useQuery({ queryKey: qk.health, queryFn: () => api<Health>('/health'), refetchInterval: 4000, refetchIntervalInBackground: false });
 }
@@ -47,7 +55,7 @@ export function useProject(id?: string) {
 export function useSimulations(archived = false) {
   return useQuery({
     queryKey: qk.simulations(archived), queryFn: () => api<Simulation[]>(`/simulations${archived ? '?archived=true' : ''}`),
-    refetchInterval: (query) => (query.state.data?.some((s) => isActive(s.status)) ? 3000 : 15000),
+    refetchInterval: (query) => pollInterval(query.state, query.state.data?.some((s) => isActive(s.status)) ? 3000 : false) || 15000,
   });
 }
 export function useBatches() {
@@ -56,13 +64,13 @@ export function useBatches() {
 export function useBatch(id?: string) {
   return useQuery({
     queryKey: qk.batch(id || ''), queryFn: () => api<BatchDetail>(`/batches/${id}`), enabled: !!id,
-    refetchInterval: (query) => (query.state.data?.members.some((m) => isActive(m.status) || m.status === 'awaiting_review') ? 4000 : false),
+    refetchInterval: (query) => pollInterval(query.state, query.state.data?.members.some((m) => isActive(m.status) || m.status === 'awaiting_review') ? 4000 : false),
   });
 }
 export function useSimulation(id?: string) {
   return useQuery({
     queryKey: qk.simulation(id || ''), queryFn: () => api<Simulation>(`/simulations/${id}`), enabled: !!id,
-    refetchInterval: (query) => (isActive(query.state.data?.status) || query.state.data?.status === 'awaiting_review' ? 2500 : false),
+    refetchInterval: (query) => pollInterval(query.state, isActive(query.state.data?.status) || query.state.data?.status === 'awaiting_review' ? 2500 : false),
   });
 }
 export function useGeometry(id?: string | null) {
@@ -78,7 +86,7 @@ export function useScene(id?: string | null) {
 export function useRun(id?: string | null) {
   return useQuery({
     queryKey: qk.run(id || ''), queryFn: () => api<Run>(`/runs/${id}`), enabled: !!id,
-    refetchInterval: (query) => (isActive(query.state.data?.status) ? 2500 : false),
+    refetchInterval: (query) => pollInterval(query.state, isActive(query.state.data?.status) ? 2500 : false),
   });
 }
 export function useRunList() {
@@ -106,24 +114,33 @@ export function useCompare(runIds: string[]) {
   return useQuery({ queryKey: qk.compare(key), queryFn: () => api<CompareResult>(`/compare?runs=${key}`), enabled: runIds.length >= 2 });
 }
 
+/** Whether a debounced query answers the current key. The previous answer stays on screen while a
+ *  new one is on its way; `current` tells the two apart. */
+export function answers<T extends { data: unknown; isError: boolean; isPlaceholderData: boolean }>(query: T, matches: boolean) {
+  const current = matches && query.data !== undefined && !query.isPlaceholderData;
+  return { ...query, current, failed: matches && query.isError && !current };
+}
+
 /** Debounced validation keyed by the configuration content. */
 export function useValidation(spec: Spec | null | undefined, key: string) {
   const [debounced, setDebounced] = useState(key);
   useEffect(() => { const t = setTimeout(() => setDebounced(key), 400); return () => clearTimeout(t); }, [key]);
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.validate(debounced), enabled: !!spec && debounced === key,
     queryFn: () => api<ValidationReport>('/validate', { method: 'POST', body: JSON.stringify(spec) }), staleTime: 30_000,
     placeholderData: (previous) => previous,
   });
+  return answers(query, !!spec && debounced === key);
 }
 export function useEstimate(spec: Spec | null | undefined, key: string) {
   const [debounced, setDebounced] = useState(key);
   useEffect(() => { const t = setTimeout(() => setDebounced(key), 600); return () => clearTimeout(t); }, [key]);
-  return useQuery({
+  const query = useQuery({
     queryKey: qk.estimate(debounced), enabled: !!spec && debounced === key,
     queryFn: () => api<Estimate>('/mesh/estimate', { method: 'POST', body: JSON.stringify(spec) }), staleTime: 60_000,
     placeholderData: (previous) => previous,
   });
+  return answers(query, !!spec && debounced === key);
 }
 
 /** Server-sent events for one job: a bounded log plus typed events (residuals, forces,
@@ -136,20 +153,14 @@ export function useRunEvents(runId?: string | null, onTyped?: (event: any) => vo
   useEffect(() => {
     setLog([]);
     if (!runId || typeof EventSource === 'undefined') return;
-    const source = new EventSource(`/api/runs/${runId}/events`);
-    source.onmessage = (message) => {
-      try {
-        const event = JSON.parse(message.data);
-        if (event.type) typed.current?.(event);
-        else if (event.message) setLog((lines) => [...lines, String(event.message)].slice(-250));
-      } catch { /* ignore malformed */ }
-    };
-    source.addEventListener('done', () => {
-      source.close();
-      client.invalidateQueries({ queryKey: qk.run(runId) });
-      client.invalidateQueries({ queryKey: ['simulation'] });
+    return subscribeRunEvents(runId, {
+      onLog: setLog,
+      onTyped: (event) => typed.current?.(event),
+      onDone: () => {
+        client.invalidateQueries({ queryKey: qk.run(runId) });
+        client.invalidateQueries({ queryKey: ['simulation'] });
+      },
     });
-    return () => source.close();
   }, [runId, client]);
   return log;
 }

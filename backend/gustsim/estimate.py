@@ -70,8 +70,31 @@ def calibration_factor():
     return float(min(max(statistics.median(ratios), 0.2), 5.0)), len(samples)
 
 
+def steady_solver(spec):
+    """The solver whose steady iterations the solve calibration describes, or None when a run also
+    spent time on something else (time steps, an adjoint) or iterates differently."""
+    if (spec.compressible is not None or spec.free_surface is not None or spec.time.mode == 'transient'
+            or spec.time.sliding_mesh or spec.design.enabled):
+        return None
+    return 'simpleFoam'
+
+
+def solve_samples():
+    """Recorded steady solves. Samples without a solver predate this key and may hold simulated
+    seconds or transient time as iterations, so they are not used."""
+    return [s for s in db.calibration('solve_seconds') if s.get('solver') == 'simpleFoam']
+
+
+def supersonic_steps(spec):
+    """Time steps of the explicit supersonic march: the acoustic Courant limit in the smallest cells."""
+    from .foam_compressible import end_time_s
+    from .transient import smallest_cell
+    signal = spec.flow.speed + spec.fluid.speed_of_sound
+    return int(end_time_s(spec)*signal/(spec.compressible.max_courant*smallest_cell(spec)))
+
+
 def seconds_per_cell_iteration(turbulence):
-    samples = [s for s in db.calibration('solve_seconds') if s.get('turbulence') == turbulence and s.get('cell_iterations')]
+    samples = [s for s in solve_samples() if s.get('turbulence') == turbulence and s.get('cell_iterations')]
     if len(samples) < 3:
         return SOLVE_SECONDS_PER_CELL_ITERATION[turbulence], False
     rates = [s['seconds']*s['processes']*PARALLEL_EFFICIENCY/s['cell_iterations'] for s in samples]
@@ -79,7 +102,7 @@ def seconds_per_cell_iteration(turbulence):
 
 
 def expected_iterations(spec):
-    samples = [s['iterations'] for s in db.calibration('solve_seconds') if s.get('tier') == spec.mesh.tier and s.get('iterations')]
+    samples = [s['iterations'] for s in solve_samples() if s.get('tier') == spec.mesh.tier and s.get('iterations')]
     cap = min(spec.solver.iterations, spec.convergence.cap) if spec.convergence.enabled else spec.solver.iterations
     if len(samples) >= 3:
         return min(cap, int(statistics.median(samples)))
@@ -98,6 +121,10 @@ def estimate_one(spec, meta, surface_area, factor):
     mesh_minutes = expected*MESH_SECONDS_PER_CELL/(parallel if spec.mesh.parallel and spec.schema_version >= 2 else 1)/60
     solve_minutes = expected*iterations*rate/parallel/60
     time_steps = None
+    if spec.compressible is not None and spec.compressible.regime == 'supersonic' and spec.flow.speed > 0:
+        # rhoCentralFoam marches in time and does no SIMPLE iterations; a step costs about one.
+        time_steps = supersonic_steps(spec)
+        solve_minutes = expected*time_steps*rate/parallel/60
     if spec.time.mode == 'transient' and spec.flow.speed > 0:
         # The adaptive step settles near the Courant limit in the smallest cells; a PISO step
         # (two pressure correctors) costs about two SIMPLE iterations.
@@ -148,6 +175,9 @@ def record_mesh(spec, cell_count, seconds=None):
 
 
 def record_solve(spec, cells, iterations, seconds):
-    if cells and iterations and seconds:
-        db.record_calibration('solve_seconds', {'cell_iterations': cells*iterations, 'iterations': iterations, 'seconds': seconds,
+    """Store a steady incompressible solve. Other solvers are skipped: their history counts seconds
+    or time steps, and their time would be charged to steady iterations."""
+    solver = steady_solver(spec)
+    if solver and cells and iterations and seconds:
+        db.record_calibration('solve_seconds', {'solver': solver, 'cell_iterations': cells*iterations, 'iterations': iterations, 'seconds': seconds,
                                                 'processes': spec.solver.processes, 'turbulence': spec.flow.turbulence, 'tier': spec.mesh.tier})

@@ -54,7 +54,7 @@ export interface BatchDetail {
 /** Forward-flight trim with actuator disks (backend trim.py). */
 export interface TrimStep { pitch_deg: number; thrust_n: number; front_n: number; rear_n: number; pitch_balanced: boolean; drag_n: number; lift_n: number; converged: boolean }
 export interface TrimState {
-  state: 'running' | 'continue' | 'trimmed' | 'not_trimmed' | 'stopped'; settings: { weight_n: number; cg: Vec3; max_iterations: number; tolerance_deg: number };
+  state: 'running' | 'continue' | 'trimmed' | 'not_trimmed' | 'stopped'; reason?: string | null; settings: { weight_n: number; cg: Vec3; max_iterations: number; tolerance_deg: number };
   iterations: { id: string; iteration: number; status: string; pitch_deg: number; front_n: number; rear_n: number; numerical: string | null; next: TrimStep | null }[];
   result: TrimStep | null; note: string;
 }

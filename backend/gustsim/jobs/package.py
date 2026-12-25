@@ -24,7 +24,10 @@ def enqueue(run_id):
 
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, default=float), encoding='utf-8')
+    # The page can read a document while it is rebuilt: replace it in one step.
+    temporary = path.with_name(f'{path.name}.{db.uid()}.tmp')
+    temporary.write_text(json.dumps(data, indent=2, default=float), encoding='utf-8')
+    temporary.replace(path)
 
 
 def documents_for(case):
@@ -146,7 +149,10 @@ def package_job(job, executor, root):
               result={'run_id': run_id, 'layers': len(result['layers']), 'missing': result['missing']})
     try:
         from .report import enqueue as enqueue_report
-        enqueue_report(run_id)
+        # A rebuilt package needs a new PDF; the first build queues the first one exactly once.
+        previous = db.runs(compact=True, kinds=('report',), parent_id=run_id, limit=500) if (job.get('attempt') or 1) > 1 else []
+        if not any(r['status'] == 'queued' for r in previous):
+            enqueue_report(run_id, attempt=len(previous) + 1)
     except Exception as e:
         db.event(job['id'], {'stage': 'report', 'level': 'warning', 'message': 'Package built; report scheduling failed: ' + str(e)})
     try:

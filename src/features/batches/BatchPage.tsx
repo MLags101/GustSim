@@ -1,11 +1,12 @@
 import { Link } from 'wouter';
 import { ArrowLeft, Layers } from 'lucide-react';
+import { isMissing } from '../../api/client';
 import { isActive, useBatch } from '../../api/queries';
 import type { MeshStudyState, StudyPath, TrimState } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
 import { UNITS, formatQuantity, significant, toDisplay } from '../../lib/units';
 import { SeriesChart } from '../../charts/SeriesChart';
-import { Card, EmptyState, ExperimentalBadge, Spinner } from '../../ui';
+import { Card, EmptyState, ExperimentalBadge, LoadError, Spinner } from '../../ui';
 import { StatusBadge } from '../dashboard/DashboardPage';
 import { PARAMETERS } from './BatchDialog';
 
@@ -57,7 +58,7 @@ const TRIM_STATE: Record<TrimState['state'], string> = {
 function TrimCard({ trim }: { trim: TrimState }) {
   const r = trim.result;
   return <Card title="Forward-flight trim">
-    <p className={trim.state === 'trimmed' ? 'text-sm font-semibold text-success' : trim.state === 'running' || trim.state === 'continue' ? 'text-sm text-ink-2' : 'text-sm font-semibold text-warning'}>{TRIM_STATE[trim.state]}</p>
+    <p className={trim.state === 'trimmed' ? 'text-sm font-semibold text-success' : trim.state === 'running' || trim.state === 'continue' ? 'text-sm text-ink-2' : 'text-sm font-semibold text-warning'}>{TRIM_STATE[trim.state]}{trim.state === 'stopped' && trim.reason ? ` ${trim.reason}` : ''}</p>
     <div className="overflow-x-auto"><table className="w-full text-sm">
       <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted"><th className="py-1.5 pr-4">Iteration</th><th className="pr-4">Pitch</th><th className="pr-4">Front / rear thrust per disk</th><th className="pr-4">Drag</th><th className="pr-4">Lift</th><th>Status</th></tr></thead>
       <tbody>{trim.iterations.map((it) => <tr key={it.id} className="border-b border-line last:border-b-0">
@@ -74,8 +75,10 @@ function TrimCard({ trim }: { trim: TrimState }) {
 export default function BatchPage({ id }: { id: string }) {
   const batch = useBatch(id);
   const units = usePreferences((s) => s.units);
-  if (batch.isError) return <EmptyState title="Batch not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>;
   const data = batch.data;
+  if (batch.isError && !data) return isMissing(batch.error)
+    ? <EmptyState title="Batch not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>
+    : <div className="mx-auto w-full max-w-xl p-6"><LoadError title="The batch could not be loaded" error={batch.error} onRetry={() => batch.refetch()}> Trying again automatically.</LoadError></div>;
   if (!data) return <div className="grid flex-1 place-items-center"><Spinner label="Loading batch" /></div>;
   const parameters = data.definition.parameters || [];
   const active = data.members.filter((m) => isActive(m.status) || m.status === 'awaiting_review').length;

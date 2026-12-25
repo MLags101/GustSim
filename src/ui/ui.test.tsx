@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
-import { EvidenceStrip, QuantityField, Segmented } from './index';
+import { EvidenceStrip, Pills, QuantityField, Segmented } from './index';
 import { usePreferences } from '../state/preferences';
 import { useState } from 'react';
 
@@ -31,5 +31,20 @@ describe('ui primitives', () => {
     render(<Harness />);
     await userEvent.click(screen.getByRole('radio', { name: 'B' }));
     expect(screen.getByRole('radio', { name: 'B' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it.each([['Segmented', Segmented], ['Pills', Pills]] as const)('%s is one Tab stop with arrow, Home and End keys', async (_, Group) => {
+    function Harness() { const [v, setV] = useState('b'); return <><Group label="Choice" value={v} onChange={setV} options={['a', 'b', 'c', 'd'].map((o) => ({ value: o, label: o, disabled: o === 'c' }))} /><button>after</button></>; }
+    render(<Harness />);
+    await userEvent.tab();
+    const expectAt = (name: string) => { expect(screen.getByRole('radio', { name })).toHaveFocus(); expect(screen.getByRole('radio', { name })).toHaveAttribute('aria-checked', 'true'); };
+    expect(screen.getByRole('radio', { name: 'b' })).toHaveFocus();
+    await userEvent.keyboard('{ArrowRight}'); expectAt('d');
+    await userEvent.keyboard('{ArrowRight}'); expectAt('a');
+    await userEvent.keyboard('{ArrowLeft}'); expectAt('d');
+    await userEvent.keyboard('{Home}'); expectAt('a');
+    await userEvent.keyboard('{End}'); expectAt('d');
+    await userEvent.tab();
+    expect(screen.getByRole('button', { name: 'after' })).toHaveFocus();
   });
 });

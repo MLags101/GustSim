@@ -58,7 +58,7 @@ WAIT = {"type": "number", "minimum": 0, "maximum": 3600, "description": "Seconds
 IMPORT_SUFFIXES = {".stl", ".step", ".stp", ".iges", ".igs", ".obj", ".gltf", ".glb"}
 RUN_ACTIVE = {"queued", "running", "generating"}
 SIMULATION_ACTIVE = {"queued", "meshing", "solving", "postprocessing"}
-STUDY_PATHS = ["flow.speed", "flow.alpha_deg", "flow.beta_deg", "environment.yaw_deg", "environment.ride_height_m",
+STUDY_PATHS = ["flow.speed", "flow.alpha_deg", "flow.beta_deg", "environment.ride_height_m",
                "rotation.rpm", "mesh.tier", "geometry_id"]
 
 

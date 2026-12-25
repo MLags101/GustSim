@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -28,20 +29,51 @@ class Finished(Exception):
 # part-converged adjoint would leave a misleading sensitivity map.
 STOPPABLE=('solve_startup','solve','transient','sliding','free_surface','adjoint')
 
-def stop_requested_by_user(identifier):
-    return bool(db.run(identifier).get('finish'))
+# After a stop only finishing work remains (reconstruct, analyse, extract). It gets its own allowance,
+# so a solve that used its whole time limit can still deliver its results.
+FINISHING_SECONDS=6*3600
+STOP_REASONS={'user':'at your request','time_limit':'at the time limit'}
 
-def user_stop(identifier,cwd,stage,monitor=None):
-    """Ask the running solver to write its current iteration and exit normally."""
-    control=cwd/'system'/'controlDict'
-    if not control.is_file() or 'gustsimStop' not in control.read_text(errors='replace'):
-        db.event(identifier,{'stage':stage,'level':'warning','message':'This case has no stop hook (a spec v1 case); the stage runs to its end'})
-        return
-    (cwd/'gustsim.stop').write_text('stop requested by the user\n',encoding='utf-8')
+def stop_reason(identifier,root):
+    """'user' or 'time_limit' when this attempt was asked to stop iterating, else None."""
+    path=Path(root)/'results'/'user_stop.json'
+    if path.is_file():
+        try:return json.loads(path.read_text(encoding='utf-8')).get('reason','user')
+        except (OSError,ValueError):return 'user'
+    try:return 'user' if db.run(identifier).get('finish') else None
+    except KeyError:return None
+
+def has_stop_hook(cwd):
+    control=Path(cwd)/'system'/'controlDict'
+    return control.is_file() and 'gustsimStop' in control.read_text(errors='replace')
+
+def early_stop(identifier,cwd,stage,monitor=None,reason='user'):
+    """Ask the running solver to write its current iteration and exit normally. False when the
+    case has no stop hook. Call it only once the solver is iterating: OpenFOAM's abort function
+    object deletes a stop file that already exists when it is constructed."""
+    if not has_stop_hook(cwd):
+        if reason=='user':db.event(identifier,{'stage':stage,'level':'warning','message':'This case has no stop hook (a spec v1 case); the stage runs to its end'})
+        return False
     (cwd/'results').mkdir(exist_ok=True)
-    (cwd/'results'/'user_stop.json').write_text(json.dumps({'stage':stage,'requested':time.time()}),encoding='utf-8')
-    if monitor is not None and hasattr(monitor,'user_stop'):monitor.user_stop()
-    db.event(identifier,{'stage':stage,'message':'Stopping at your request: the solver writes its current iteration, then the results are packaged'})
+    (cwd/'results'/'user_stop.json').write_text(json.dumps({'stage':stage,'requested':time.time(),'reason':reason}),encoding='utf-8')
+    (cwd/'gustsim.stop').write_text(f'stop requested: {reason}\n',encoding='utf-8')
+    if monitor is not None and hasattr(monitor,'user_stop'):monitor.user_stop(reason)
+    db.event(identifier,{'stage':stage,**({'level':'warning'} if reason!='user' else {}),
+                         'message':f'Stopping {STOP_REASONS[reason]}: the solver writes its current iteration, then the results are packaged'})
+    return True
+
+def time_limit_minutes(spec):
+    """The attempt's time limit. The default value means automatic: at least two hours, and three
+    times the estimated mesh and solve time for bigger cases. Any other value is used as given."""
+    from .models import Solver
+    configured=spec.solver.timeout_minutes
+    if spec.schema_version<2 or configured!=Solver.model_fields['timeout_minutes'].default:return configured
+    try:
+        from .estimate import estimate
+        expected=estimate(spec)['current']['runtime_min']
+        return int(min(max(configured,3*(expected['mesh']+expected['solve'])),10080))
+    except Exception:
+        return configured
 
 # Result fields recorded when an attempt is queued that later result writes must keep.
 CARRIED_RESULT=('changes',)
@@ -114,6 +146,7 @@ class LocalExecutor:
             for line in process.stdout:lines.put(line)
         thread=threading.Thread(target=reader,daemon=True);thread.start()
         start=time.monotonic();last_heartbeat=0;buffer=[];last_flush=0;stop_requested=False
+        iterating=False;stop_unavailable=False;deadline=timeout
         ceiling=self.memory_gb or config.MEMORY_GB
         try:
             with (cwd/'logs'/f'{stage}.log').open('w',encoding='utf-8') as log:
@@ -121,6 +154,8 @@ class LocalExecutor:
                     now=time.monotonic()
                     try:
                         line=lines.get(timeout=0.1);log.write(line);log.flush();buffer.append(line.rstrip())
+                        # The first time step proves that the function objects exist.
+                        iterating=iterating or line.startswith('Time = ')
                     except queue.Empty:pass
                     if now-last_flush>1 and buffer:
                         db.event(identifier,{'stage':stage,'message':'\n'.join(buffer[-60:])});buffer=[];last_flush=now
@@ -128,19 +163,26 @@ class LocalExecutor:
                         db.heartbeat(identifier,lane=CURRENT_LANE);last_heartbeat=now
                         record=db.run(identifier)
                         if record['cancel']:raise Cancelled()
-                        if record.get('finish') and stage in STOPPABLE and not stop_requested and process.poll() is None:
+                        if record.get('finish') and stage in STOPPABLE and not stop_requested and not stop_unavailable and process.poll() is None:
                             if stage=='adjoint':raise Finished()
-                            user_stop(identifier,cwd,stage,monitor)
-                            stop_requested=True
-                        if now-start>timeout:raise RuntimeError(f'{stage} exceeded the configured time limit')
+                            if iterating:
+                                stop_requested=early_stop(identifier,cwd,stage,monitor)
+                                stop_unavailable=not stop_requested
+                                if stop_requested:deadline=now-start+FINISHING_SECONDS
+                        if now-start>deadline:
+                            # A solve keeps what it has computed: stop it cleanly and package the results.
+                            if iterating and stage in STOPPABLE and stage!='adjoint' and not stop_requested and not stop_unavailable and early_stop(identifier,cwd,stage,monitor,'time_limit'):
+                                stop_requested=True;deadline=now-start+FINISHING_SECONDS
+                            else:raise RuntimeError(f'{stage} exceeded the configured time limit')
                         try:
                             parent=psutil.Process(process.pid)
                             rss=sum(p.memory_info().rss for p in [parent,*parent.children(recursive=True)] if p.is_running())
                             self.peak_rss=max(self.peak_rss,rss)
                             if rss>ceiling*1024**3:raise RuntimeError(f'{stage} exceeded the {ceiling:g} GB process-tree memory ceiling')
                         except psutil.NoSuchProcess:pass
-                        if monitor and not stop_requested and process.poll() is None:
-                            if monitor(now-start)=='stop':
+                        # Keep watching after a stop request: the loads and the plausibility guard still count.
+                        if monitor and process.poll() is None:
+                            if monitor(now-start)=='stop' and not stop_requested:
                                 (cwd/'gustsim.stop').write_text('stop requested by GustSim convergence monitor\n',encoding='utf-8')
                                 stop_requested=True
                                 db.event(identifier,{'stage':stage,'message':'Convergence criterion met; asking the solver to write and stop'})
@@ -226,12 +268,13 @@ def process_job(job,executor=None):
         runtime_check()
         # One budget for the attempt. Passing the same limit to every stage let a
         # "120 minute" run occupy many hours.
-        budget=spec.solver.timeout_minutes*60
+        with keepalive(identifier): limit=time_limit_minutes(spec)
+        budget=limit*60
         started=time.monotonic()
         def timeout():
+            if stop_reason(identifier,root):return FINISHING_SECONDS
             left=budget-(time.monotonic()-started)
-            if left<=0: raise RuntimeError('Attempt exceeded the configured time limit of '
-                                           f'{spec.solver.timeout_minutes} minutes')
+            if left<=0: raise RuntimeError(f'Attempt exceeded the configured time limit of {limit} minutes')
             return left
         reused=False
         if job.get('parent_id') and job['kind']=='solve':
@@ -311,7 +354,7 @@ def process_job(job,executor=None):
         notes=solve(identifier,executor,root,spec,timeout)
         with keepalive(identifier): result=quality.analyze(root,spec)
         result['findings'].extend(notes)
-        if v2 and cell_match:
+        if v2 and cell_match and not stop_reason(identifier,root):  # a stopped solve says nothing about a full one
             from .estimate import record_solve
             iterations=max([h['iteration'] for h in result.get('history',[])] or [0])
             record_solve(spec,int(cell_match.group(1)),iterations,time.monotonic()-solve_started)
@@ -380,7 +423,8 @@ def process_job(job,executor=None):
         if spec is not None:
             with contextlib.suppress(Exception):schedule_retry(job,spec,e,root)
     finally:
-        db.event(identifier,{'stage':db.run(identifier)['status'],'message':'Attempt '+db.run(identifier)['status']})
+        with contextlib.suppress(Exception):
+            db.event(identifier,{'stage':db.run(identifier)['status'],'message':'Attempt '+db.run(identifier)['status']})
         if job.get('simulation_id') and job['kind'] in ('mesh','solve'):
             try:
                 from .pipeline import advance
@@ -495,7 +539,7 @@ def solve(identifier,executor,root,spec,timeout):
     if not freesurface and not sliding and not compressible:
         end=foam.end_time(spec)
         if v2 and spec.solver.numerics=='robust':
-            first=min(200,end)
+            first=200 if end>=400 else max(1,end//2)  # leave a short budget its second-order stage
             foam.write_schemes(spec,root,robust_start=True);foam.restart_control(spec,root,first)
             # The first-order stage only starts the flow: a convergence (or runaway) verdict on
             # it must not skip the second-order solve, so stop requests are held until it ends
@@ -505,8 +549,9 @@ def solve(identifier,executor,root,spec,timeout):
             finally:
                 if monitor:monitor.hold=False
             if monitor:monitor.restart_detection()
-            if stop_requested_by_user(identifier):
-                notes.append({'code':'numerics_profile','status':'info','detail':'Stopped at your request during the first-order startup. '
+            stopped=stop_reason(identifier,root)
+            if stopped:
+                notes.append({'code':'numerics_profile','status':'review','detail':f'Stopped {STOP_REASONS[stopped]} during the first-order startup. '
                               'The second-order stage was skipped, so these results use first-order momentum.'})
             else:
                 foam.write_schemes(spec,root);foam.restart_control(spec,root,end)
@@ -523,8 +568,9 @@ def solve(identifier,executor,root,spec,timeout):
             # The fields are kept for inspection, but they are not a solution: fail the attempt.
             # "solve failed" lets an auto-retry restart it with robust numerics as a new attempt.
             raise RuntimeError(f"solve failed: implausible flow at iteration {monitor.implausible['iteration']:g}. {monitor.implausible['detail']}")
-    if v2 and spec.time.mode=='transient' and not sliding and not freesurface and stop_requested_by_user(identifier):
-        notes.append({'code':'transient','status':'info','detail':'The transient stage was skipped at your request. These results are the steady solution, not a time average.'})
+    stopped=stop_reason(identifier,root)
+    if v2 and spec.time.mode=='transient' and not sliding and not freesurface and stopped:
+        notes.append({'code':'transient','status':'info','detail':f'The transient stage was skipped {STOP_REASONS[stopped]}. These results are the steady solution, not a time average.'})
     elif v2 and spec.time.mode=='transient' and not sliding and not freesurface:
         # Time-accurate continuation from the steady solution on the same mesh and case.
         from . import transient
@@ -545,8 +591,9 @@ def solve(identifier,executor,root,spec,timeout):
 def _design_advice(identifier,executor,root,spec,timeout,notes):
     """Run the adjoint on the finished steady case. A failure is a finding; the steady solution stays."""
     from . import adjoint
-    if stop_requested_by_user(identifier):
-        notes.append({'code':'design_advice','status':'unavailable','detail':'Design advice was skipped because you stopped the run. The steady solution is kept.'})
+    stopped=stop_reason(identifier,root)
+    if stopped:
+        notes.append({'code':'design_advice','status':'unavailable','detail':'Design advice was skipped because '+('you stopped the run' if stopped=='user' else 'the time limit was reached')+'. The steady solution is kept.'})
         return
     primal=adjoint.latest_time_name(root)
     if primal is None:
@@ -603,6 +650,9 @@ def schedule_retry(job,spec,error,root):
     """Queue an automatic new attempt when the spec allows it and a rule matches."""
     attempt=job.get('attempt') or 1
     if spec.solver.auto_retry<attempt:return None
+    if job.get('simulation_id'):
+        from .pipeline import is_cancelled
+        if is_cancelled(job['simulation_id']):return None
     from .retry import plan
     planned=plan(job['kind'],job['spec'],error,db.run(job['id'])['result'],root)
     if not planned:return None
@@ -639,13 +689,30 @@ def lane_loop(lane,poll=1.0,once=False):
             capabilities=probe_runtime()
         db.heartbeat(lane=lane,capabilities=capabilities)
         print(f'GustSim {lane} worker ready. One job at a time on this lane.',flush=True)
-        memory={'post':float(os.environ.get('GUSTSIM_POST_MEMORY_GB','4'))}.get(lane)
+        memory={'post':config.POST_MEMORY_GB}.get(lane)
+        if lane=='compute':
+            # A stop between "stage finished" and "next stage queued" must not strand a simulation.
+            from .pipeline import resume_unfinished
+            with keepalive(None):resume_unfinished()
+        failures=0
         while True:
-            db.heartbeat(lane=lane)
-            job=db.claim((lane,))
-            if job:process_job(job,LocalExecutor(memory_gb=memory))
-            elif once:return
-            else:time.sleep(poll)
+            try:
+                db.heartbeat(lane=lane)
+                job=db.claim((lane,))
+                if job:process_job(job,LocalExecutor(memory_gb=memory))
+                failures=0
+            except (sqlite3.OperationalError,OSError) as e:
+                # A locked database or a full disk is usually temporary. The job, if one was claimed,
+                # is finished off here so that it does not look like it is still running.
+                failures+=1
+                print(f'GustSim {lane} worker: {e}; trying again ({failures})',file=sys.stderr,flush=True)
+                if once or failures>=20:raise
+                time.sleep(min(30,poll*2**min(failures,5)))
+                with contextlib.suppress(sqlite3.OperationalError,OSError):db.recover(lanes=(lane,),statuses=('running',))
+                continue
+            if job:continue
+            if once:return
+            time.sleep(poll)
 
 def main(argv=None):
     import argparse
@@ -659,12 +726,23 @@ def main(argv=None):
     if len(lanes)==1:
         return lane_loop(lanes[0])
     import multiprocessing
-    processes=[multiprocessing.Process(target=lane_loop,args=(lane,),name=f'gustsim-{lane}') for lane in lanes]
-    for process in processes:process.start()
+    def start(lane):
+        process=multiprocessing.Process(target=lane_loop,args=(lane,),name=f'gustsim-{lane}');process.start()
+        return process
+    running={lane:start(lane) for lane in lanes};restarts=[]
     try:
-        while all(p.is_alive() for p in processes):time.sleep(2)
+        while running['compute'].is_alive() if 'compute' in running else all(p.is_alive() for p in running.values()):
+            for lane,process in list(running.items()):
+                if lane=='compute' or process.is_alive():continue
+                # A dead post lane is replaced on its own, so a results crash never ends a running solve.
+                restarts=[t for t in restarts if time.monotonic()-t<600]+[time.monotonic()]
+                if len(restarts)>5:raise SystemExit(f'The GustSim {lane} worker lane keeps stopping; see the log above')
+                print(f'GustSim {lane} worker stopped (exit code {process.exitcode}); restarting it',file=sys.stderr,flush=True)
+                running[lane]=start(lane)
+            time.sleep(2)
     finally:
-        # One lane dying takes the container down so the orchestrator restarts it cleanly.
+        # The compute lane dying takes the container down so the orchestrator restarts it cleanly.
+        processes=list(running.values())
         for process in processes:
             if process.is_alive():process.terminate()
         for process in processes:process.join(timeout=10)

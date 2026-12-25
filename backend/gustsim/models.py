@@ -600,14 +600,34 @@ StudyPath = Literal["flow.speed", "flow.alpha_deg", "flow.beta_deg", "environmen
                     "rotation.rpm", "mesh.tier", "geometry_id"]
 
 
+def compiled_study_path(path):
+    """The model is never turned in the wind tunnel (validation rejects a model yaw), so a yaw study
+    would fail member by member. Say so at once and name the path that gives the same flow."""
+    if path == "environment.yaw_deg":
+        raise ValueError("Model yaw is not available; vary flow.beta_deg (sideslip) instead, which turns the wind")
+    return path
+
+
 class StudyParameter(Model):
     path: StudyPath
     values: list[float | str] = Field(min_length=1, max_length=30)
+
+    @field_validator("path")
+    @classmethod
+    def available(cls, path):
+        return compiled_study_path(path)
 
 
 class Variant(Model):
     label: str = Field(min_length=1, max_length=80)
     overrides: dict[StudyPath, float | str] = Field(default_factory=dict)
+
+    @field_validator("overrides")
+    @classmethod
+    def available(cls, overrides):
+        for path in overrides:
+            compiled_study_path(path)
+        return overrides
 
 
 class MeshStudy(Model):

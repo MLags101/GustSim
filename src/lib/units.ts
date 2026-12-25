@@ -37,6 +37,11 @@ export function significant(value: number | null | undefined, digits = 4) {
   if (magnitude >= 1e6 || magnitude < 1e-4) return value.toExponential(digits - 1).replace('e+', 'e');
   return Number(value.toPrecision(digits)).toLocaleString(undefined, { maximumFractionDigits: 10 });
 }
+/** A number as text the user can edit and JavaScript can read back: a decimal point and no digit
+ *  grouping in every locale. `significant` is for display only. */
+export function editable(value: number, digits = 4) {
+  return Number.isFinite(value) ? String(Number(value.toPrecision(digits))) : '';
+}
 export function formatQuantity(quantity: Quantity, si: number | null | undefined, unit: string, digits = 4) {
   if (si === null || si === undefined || !Number.isFinite(si)) return '—';
   return `${significant(toDisplay(quantity, si, unit), digits)} ${UNITS[quantity][unit]?.label ?? unit}`;

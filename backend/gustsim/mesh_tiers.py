@@ -24,6 +24,11 @@ TIERS = {
                  'description': 'Detailed study. Fine surface and three wake boxes. '
                                 'Bounded by this computer\'s memory.'},
 }
+# On large, fast models a y+ 50 first layer is hundreds of times thinner than the surface cell and
+# snappyHexMesh drops the stack. A wall function is valid up to y+ 300, so the first layer may grow
+# this much (y+ 200); after that, layers are added up to the limit.
+FIRST_LAYER_GROWTH = 4.0
+MAX_LAYERS = 12
 SNAPPY_GB_PER_MILLION = 2.0
 MAX_SURFACE_LEVEL = 6
 
@@ -36,6 +41,21 @@ def memory_cells():
 def reference_length(spec, meta):
     lo, hi = np.asarray(meta['bounds'])
     return max(float(spec.references.length), float(max(hi-lo))*0.1, 1e-6)
+
+
+def bridge_layers(mesh, surface_cell):
+    """(first layer, layer count) whose outer layer reaches validation.OUTER_LAYER_TARGET of the
+    surface cell: thicken the first layer inside the wall function's range, then add layers."""
+    from .validation import OUTER_LAYER_TARGET
+    first, ratio, count = float(mesh.first_layer_m), float(mesh.expansion_ratio), int(mesh.layers)
+    target = OUTER_LAYER_TARGET*surface_cell
+    if count < 1 or target <= 0 or first*ratio**(count - 1) >= target:
+        return first, count
+    if mesh.wall_treatment != 'resolved':
+        first = min(first*FIRST_LAYER_GROWTH, target/ratio**(count - 1))
+    while count < MAX_LAYERS and ratio > 1 and first*ratio**(count - 1) < target*(1 - 1e-9):
+        count += 1
+    return first, count
 
 
 def resolve(spec, tier, meta=None):
@@ -73,6 +93,8 @@ def resolve(spec, tier, meta=None):
     plan = validation.layer_plan(out)
     if not plan['fits']:
         out.mesh.layers = max(plan['feasible_layers'], 1 if plan['feasible_layers'] else 0)
+    elif spec.schema_version >= 2:
+        out.mesh.first_layer_m, out.mesh.layers = bridge_layers(out.mesh, plan['surface_cell_m'])
     # The body box sits one level coarser than the surface unless thin features need more:
     # recommend() never returns less than the surface level, so equality means "not thin".
     thin = recommend(out, meta)['body_level']

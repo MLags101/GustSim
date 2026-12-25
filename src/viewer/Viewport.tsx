@@ -17,6 +17,7 @@ import { FieldAssociations } from '@kitware/vtk.js/Common/DataModel/DataSet/Cons
 import type { CameraPreset, SceneData, Vec3 } from '../api/types';
 import { COLORMAPS, type ColormapId } from '../lib/colormaps';
 import { loadPolyData, arrayInfo } from './data';
+import { boundsChanged } from './bounds';
 import { overlayGeometry, groundPlane, dimensionLines, orientedBoxes } from './overlays';
 import { tracksFromPolyData, playbackPlan, particlePositions } from './playback';
 import { baseColors, dashWavelength, writeDashes, writeGlow } from './effects';
@@ -335,6 +336,11 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     handle.renderer.addActor(actor);
     handle.geometry = { actor, mapper, poly, colors, groups };
     recolor(handle, latest.current.geometry);
+    // Another model, or the same one rescaled or moved: frame it again. Hiding a part or preparing
+    // the surface keeps the user's view.
+    const extent = [...poly.getBounds()];
+    if (boundsChanged(handle.extent, extent)) { handle.fitted = false; handle.overlayFitted = false; }
+    handle.extent = extent;
     fitIfFirst(handle);
     handle.renderWindow.render();
   }, [ready, sceneData, hiddenKey]);

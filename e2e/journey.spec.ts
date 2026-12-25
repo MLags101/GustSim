@@ -80,10 +80,15 @@ test('new simulation from a sample opens the setup with checks', async ({ page }
   await expect(page.getByRole('heading', { name: 'Accuracy' })).toBeVisible();
   // Launch stays disabled until the inferred setup is confirmed.
   await expect(page.getByRole('button', { name: 'Launch simulation' })).toBeDisabled({ timeout: 20000 });
+  // The confirmation opens once the checks describe the setup on screen.
+  await expect(page.getByRole('checkbox', { name: /I checked the model size/ })).toBeEnabled({ timeout: 20000 });
   await page.getByText('I checked the model size').click();
   await expect.poll(() => canvasHasPixels(page), { timeout: 15000 }).toBe(true);
   const acknowledge = page.getByText(/I read the items marked/);
-  if (await acknowledge.count()) await acknowledge.click();
+  if (await acknowledge.count()) {
+    await expect(page.getByRole('checkbox', { name: /I read the items marked/ })).toBeEnabled({ timeout: 20000 });
+    await acknowledge.click();
+  }
   await expect(page.getByRole('button', { name: 'Launch simulation' })).toBeEnabled({ timeout: 20000 });
   await page.getByRole('button', { name: 'Launch simulation' }).click();
   await expect(page).toHaveURL(/#\/simulations\//, { timeout: 20000 });

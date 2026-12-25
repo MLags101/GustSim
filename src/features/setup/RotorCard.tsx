@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Crosshair, RotateCcw, RotateCw, Wand2 } from 'lucide-react';
 import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
+import { useLatest } from '../../lib/latest';
 import { significant } from '../../lib/units';
 import { Field, QuantityField, Segmented, Spinner, VectorField } from '../../ui';
-import type { SetupState } from './useSetup';
+import type { Intent, SetupState } from './useSetup';
 
 export interface RotorDetection {
   axis: Vec3; origin: Vec3; blade_radius: number; radius: number; length: number; blades: number | null; confidence: number; reasons: string[];
@@ -32,6 +33,15 @@ export async function detectRotor(geometryId: string, patches: string[]) {
   return post<RotorDetection>(`/geometry/${geometryId}/rotor-detect`, { patches });
 }
 
+/** The setup change a detection makes. It reads the current setup, not the one the request started
+ *  from: an axis the user has set by hand meanwhile is kept unless they asked for detection. */
+export function applyDetection(now: Pick<Intent, 'axis' | 'rpm' | 'axis_mode'>, found: RotorDetection, force = false): Partial<Intent> {
+  if (!force && now.axis_mode === 'manual') return {};
+  // Keep the physical spin the user chose, expressed about the detected axis.
+  const about = now.rpm * (Math.sign(dot(now.axis, found.axis)) || 1);
+  return { ...orient(found.axis, about, found.handedness), origin: found.origin, axis_mode: 'auto' };
+}
+
 /** The main rotor: pick the part, GustSim finds the axis; speed as RPM plus a spin direction. */
 export function RotorCard({ s }: { s: SetupState }) {
   const intent = s.intent!;
@@ -40,22 +50,21 @@ export function RotorCard({ s }: { s: SetupState }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const manual = intent.axis_mode === 'manual';
-  const key = [...intent.patches].sort().join('|');
+  const key = useMemo(() => [...intent.patches].sort().join('|'), [intent.patches]);
+  const requests = useLatest(geometry.id);
 
   async function detect(force = false) {
-    if (!intent.patches.length) { setDetection(null); return; }
+    const current = requests.begin();
+    if (!intent.patches.length) { setDetection(null); setBusy(false); return; }
     setBusy(true); setError(null);
     try {
       const found = await detectRotor(geometry.id, intent.patches);
+      // Another selection or model was chosen while this one was being measured.
+      if (!current()) return;
       setDetection(found);
-      if (force || !manual) {
-        // Keep the physical spin the user chose, expressed about the detected axis.
-        const about = intent.rpm * (Math.sign(dot(intent.axis, found.axis)) || 1);
-        const oriented = orient(found.axis, about, found.handedness);
-        s.setIntent({ axis: oriented.axis, rpm: oriented.rpm, origin: found.origin, axis_mode: 'auto' });
-      }
-    } catch (e: any) { setError(String(e?.message || e)); setDetection(null); }
-    finally { setBusy(false); }
+      s.setIntent((now) => applyDetection(now, found, force));
+    } catch (e: any) { if (current()) { setError(String(e?.message || e)); setDetection(null); } }
+    finally { if (current()) setBusy(false); }
   }
   useEffect(() => { void detect(); }, [geometry.id, key]);
 

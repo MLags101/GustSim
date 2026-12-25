@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { StudyPath } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
-import { UNITS, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
+import { UNITS, editable, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
 import { Dialog, Notice, NumberField, Segmented, VectorField, cx, toast } from '../../ui';
 import type { SetupState } from '../setup/useSetup';
 
@@ -32,6 +32,9 @@ export function parseValues(text: string, quantity: Quantity | undefined, unit: 
   return [...new Set(si)];
 }
 
+/** The starting values of a speed sweep, around the current speed, in display units. */
+export const defaultSpeeds = (speed: number, unit: string) => [0.75, 1, 1.25].map((f) => editable(toDisplay('speed', speed * f, unit), 3)).join(', ');
+
 export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose: () => void; onLaunched: (id: string) => void }) {
   const spec: any = s.spec;
   const units = usePreferences((u) => u.units);
@@ -39,7 +42,7 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
   const speedUnit = units.speed;
   const [name, setName] = useState(`${spec?.name || 'Simulation'} · batch`);
   const [rows, setRows] = useState<Row[]>(() => [{ path: 'flow.speed', tiers: [],
-    text: [0.75, 1, 1.25].map((f) => significant(toDisplay('speed', spec.flow.speed*f, speedUnit), 3)).join(', ') }]);
+    text: defaultSpeeds(spec.flow.speed, speedUnit) }]);
   const [busy, setBusy] = useState(false);
   const [mode, setMode] = useState<'parameters' | 'mesh_study' | 'trim'>('parameters');
   const hasDisks = !!spec?.elements?.actuator_disks?.length;

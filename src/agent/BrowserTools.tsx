@@ -9,6 +9,8 @@ import type { Geometry, Run, Simulation, Spec, ValidationReport } from '../api/t
 
 export interface SetupBridge {
   projectId: string; geometry: Geometry | null; spec: Spec | null; report: ValidationReport | null;
+  /** The spec still describes earlier inputs; tools wait for it to catch up. */
+  updating?: boolean;
   setIntent: (change: Record<string, unknown>) => void; attest: (change: { dims?: boolean; refs?: boolean }) => void;
   acknowledge: (on: boolean) => void; launch: () => Promise<{ id: string }>;
 }
@@ -46,6 +48,16 @@ function setup() {
   return bridge;
 }
 
+/** The open setup once its configuration matches the inputs on screen, so a change made just
+ *  before (by the user or another tool) is never validated or queued as the old setup. */
+export async function settledSetup(timeout = 30_000) {
+  for (const end = Date.now() + timeout; setup().updating;) {
+    if (Date.now() > end) throw new Error('The setup is still being updated; try again');
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+  }
+  return setup();
+}
+
 export function browserTools() {
   return [
     { name: 'read_gustsim_workspace', title: 'Read CFD workspace', description: 'Read the open model, typed setup, layer fit, mesh, and run. experimental_validation stays pending. This does not start a job.', inputSchema: empty, annotations: { readOnlyHint: true }, execute: async () => {
@@ -56,7 +68,7 @@ export function browserTools() {
         simulation: simulation ? { id: simulation.id, status: simulation.status } : null, mesh: evidence(mesh), run: evidence(solve) };
     } },
     { name: 'validate_gustsim_setup', title: 'Validate simulation setup', description: 'Run preflight on the open setup. Does not queue a mesh or solve. Review findings are not failures; they must be read before a guided run.', inputSchema: empty, annotations: { readOnlyHint: true }, execute: async () => {
-      const bridge = setup();
+      const bridge = await settledSetup();
       if (!bridge.spec) throw new Error('The setup is still being generated');
       const report = await post<ValidationReport>('/validate', bridge.spec);
       return { valid: report.valid, errors: report.errors, findings: report.findings, layer_plan: report.layer_plan, configuration_id: report.configuration_id, geometry_ready: report.geometry_ready, validation_status: report.validation_status };
@@ -72,14 +84,14 @@ export function browserTools() {
         return { confirmed: false, review: preview.review, valid: preview.report?.valid, findings: preview.report?.findings, layer_plan: preview.report?.layer_plan, spec: preview.spec };
       } },
     { name: 'confirm_gustsim_setup', title: 'Confirm the guided setup', description: 'Set the open guided setup to confirmed after its dimensions, fluid point, and directions have been read. Does not start the solver.', inputSchema: empty, execute: async () => {
-      const bridge = setup();
+      const bridge = await settledSetup();
       if (!(bridge.spec as any)?.use_case) throw new Error('Apply a pipe, object, or rotor preset first');
       bridge.attest({ dims: true });
       const report = await post<ValidationReport>('/validate', { ...(bridge.spec as any), use_case: { ...(bridge.spec as any).use_case, confirmed: true } });
       return { valid: report.valid, errors: report.errors, findings: report.findings, layer_plan: report.layer_plan, configuration_id: report.configuration_id };
     } },
     { name: 'queue_gustsim_mesh', title: 'Queue mesh generation', description: 'Queue a new mesh attempt for the open setup. Review findings must be read first; pass acknowledge_warnings true to record that. The worker must be online. This does not solve.', inputSchema: acknowledge, execute: async (input: { acknowledge_warnings?: boolean } = {}) => {
-      const bridge = setup();
+      const bridge = await settledSetup();
       if (!bridge.spec) throw new Error('Configure a setup first');
       const report = await post<ValidationReport>('/validate', bridge.spec);
       if (!report.valid) return { queued: false, valid: false, errors: report.errors, findings: report.findings };

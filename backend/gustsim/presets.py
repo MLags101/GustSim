@@ -91,7 +91,7 @@ def generate(request):
     spec.flow.speed = request.speed
     if request.fluid == 'water': spec.fluid = Fluid(name='water', density=998.2, dynamic_viscosity=.001002, speed_of_sound=1482)
     lo, hi = np.asarray(meta['bounds'])
-    center, length = (lo+hi)/2, max(float(max(hi-lo)), .01)
+    center, length = (lo+hi)/2, max(float(max(hi-lo)), validation.MIN_LENGTH)
     names = {p['name'] for p in meta['patches']}
     if not set(request.patches) <= names: raise ValueError('Unknown selected component surfaces')
     if request.kind == 'pipe':
@@ -132,7 +132,7 @@ def generate(request):
         if abs(float(direction@lift)) > 1e-6: raise ValueError('Lift direction must be perpendicular to travel direction')
         # Frontal area must follow the chosen travel direction, otherwise Cd is wrong for
         # every setup that is not aligned with +X.
-        frontal=float(max(geometry.projected_area(geometry.load(request.geometry_id)[0],direction),1e-6))
+        frontal=float(max(geometry.projected_area(geometry.load(request.geometry_id)[0],direction),validation.MIN_LENGTH**2))
         spec.references = References(area=frontal,length=length,origin=tuple(center),drag_axis=tuple(direction),lift_axis=tuple(lift))
         # Open far-field faces support arbitrary travel direction.
         spec.boundaries=[Boundary(patch=p,kind='freestream') for p in validation.DOMAIN_PATCHES]

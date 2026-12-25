@@ -20,6 +20,7 @@ import numpy as np
 
 FIRST_DRAG_FRACTION = 0.12
 THRUST_TOLERANCE = 0.02
+SPLIT_TOLERANCE = 0.05
 
 
 def unit(v):
@@ -45,6 +46,13 @@ def earth_axes(spec, pitch_deg):
     forward, up, _ = body_axes(spec)
     theta = math.radians(pitch_deg)
     return forward*math.cos(theta) + up*math.sin(theta), up*math.cos(theta) - forward*math.sin(theta)
+
+
+def groups(spec, cg):
+    """(front, rear) disk counts relative to the centre of gravity, as `split` and `attitude` use them."""
+    forward, _, _ = body_axes(spec)
+    front = sum(1 for disk in spec.elements.actuator_disks if (np.asarray(disk.center, dtype=float) - np.asarray(cg, dtype=float))@forward > 0)
+    return front, len(spec.elements.actuator_disks) - front
 
 
 def split(spec, total, moment_cg, cg):
@@ -81,9 +89,10 @@ def first_guess(spec, weight):
     return pitch, total
 
 
-def step(spec, settings, pitch_deg, total, force, moment):
+def step(spec, settings, pitch_deg, total, force, moment, front_n=None, rear_n=None):
     """The next (pitch, total, front, rear, balances) from one simulation's wall loads.
-    `force` and `moment` are the global load vector and its moment about references.origin."""
+    `force` and `moment` are the global load vector and its moment about references.origin.
+    `front_n` and `rear_n` are the per-disk thrusts that simulation used: the split must settle too."""
     travel, earth_up = earth_axes(spec, pitch_deg)
     force, moment = np.asarray(force, dtype=float), np.asarray(moment, dtype=float)
     drag = float(-force@travel) if spec.flow.speed > 0 else 0.0
@@ -95,6 +104,12 @@ def step(spec, settings, pitch_deg, total, force, moment):
     moment_cg = moment + np.cross(np.asarray(spec.references.origin, dtype=float) - cg, force)
     front, rear, balanced = split(spec, thrust, moment_cg, cg)
     converged = abs(pitch - pitch_deg) < settings.tolerance_deg and abs(thrust - total) <= THRUST_TOLERANCE*max(total, 1e-9)
+    if front_n is not None and rear_n is not None:
+        # Judge the split against the mean disk thrust, so a nearly unloaded pair can still settle.
+        mean = total/max(1, len(spec.elements.actuator_disks))
+        n_front, n_rear = groups(spec, cg)
+        changes = ([abs(front - front_n)] if n_front else []) + ([abs(rear - rear_n)] if n_rear else [])
+        converged = converged and max(changes, default=0.0) <= SPLIT_TOLERANCE*max(mean, 1e-9)
     return {'pitch_deg': pitch, 'thrust_n': thrust, 'front_n': front, 'rear_n': rear, 'pitch_balanced': balanced,
             'drag_n': drag, 'lift_n': lift, 'converged': converged}
 

@@ -9,6 +9,10 @@ services:
       - gustsim-data:/data
     restart: unless-stopped
     mem_limit: ${GUSTSIM_API_MEMORY:-6g}
+    environment:
+      # Estimates and accuracy tiers must assume the same memory as the worker below.
+      GUSTSIM_MEMORY_GB: "${GUSTSIM_MEMORY_GB:-20}"
+      GUSTSIM_POST_MEMORY_GB: "${GUSTSIM_POST_MEMORY_GB:-4}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
       interval: 15s
@@ -47,6 +51,7 @@ services:
     cpus: ${GUSTSIM_CPUS:-0}
     shm_size: 1g
     environment:
+      # An upper limit: the worker lowers it to what Docker really has (config.py).
       GUSTSIM_MEMORY_GB: "${GUSTSIM_MEMORY_GB:-20}"
       # compute (OpenFOAM) and post (ParaView extraction, reports) lanes run side by side.
       GUSTSIM_WORKER_LANES: "compute,post"

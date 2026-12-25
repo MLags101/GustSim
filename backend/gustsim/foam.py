@@ -132,6 +132,28 @@ def restart_control(spec,folder,end):
     write_control(spec,folder,functions,end,start_from="latestTime")
 
 
+def smallest_cell(spec):
+    """Edge of the smallest refined cell the case asks for, in metres."""
+    from .validation import background_cell_size
+    levels=[spec.mesh.surface_level,spec.mesh.feature_level,spec.mesh.body_level or 0]
+    if spec.mesh.adaptive_source is not None:levels.append(spec.mesh.adaptive_source.level)
+    return background_cell_size(spec)/2**max(levels)
+
+
+def minimum_pyramid_volume(spec):
+    """The minVol limit of the mesh-quality checks: the smallest face pyramid, in m^3 (absolute).
+
+    1e-13 for every mesh of ordinary size. A cube of edge h has pyramids of h^3/6, so on a small
+    part that constant exceeds the volume of perfect cells and no mesh could pass. v2 cases then
+    use 2 % of the pyramid of the smallest intended cell (or first prism layer). That is as strict,
+    relative to the cells, as 1e-13 is on 0.3 mm cells, and stricter than it is on larger ones."""
+    if spec.schema_version<2:return "1e-13"
+    h=smallest_cell(spec)
+    height=min(h,spec.mesh.first_layer_m) if spec.mesh.layers else h
+    limit=0.02*h*h*height/6
+    return "1e-13" if limit>=1e-13 else f"{limit:.3g}"
+
+
 def compile_case(spec:SimulationSpec,folder:Path):
     report=validate(spec)
     if not report["valid"]:raise ValueError("; ".join(report["errors"]))
@@ -227,6 +249,10 @@ def compile_case(spec:SimulationSpec,folder:Path):
     # The relaxed profile helps snapping and layering; the acceptance gate (meshQualityDict,
     # checkMesh) never changes.
     relaxed=spec.mesh.quality_profile=="relaxed"
+    min_volume=minimum_pyramid_volume(spec)
+    # The acceptance gate is 65 degrees whatever the profile: a relaxed retry (v2 only) must not
+    # leave faces beyond it, which could only fail the mesh check.
+    snap_relaxed=65 if relaxed else 75
     surfaces="\n".join([f"{p} {{ level ({spec.mesh.surface_level} {spec.mesh.surface_level}); patchInfo {{ type {patch_type(p)}; }} }}" for p in patches]+zone_surfaces)
     layer_patches="\n".join(f"{b.patch} {{ nSurfaceLayers {spec.mesh.layers}; }}" for b in boundaries if b.patch in patches and b.kind in {"wall","moving_wall","rotating_wall"})
     features="\n".join(f'{{ file "{p}.eMesh"; level {spec.mesh.feature_level}; }}' for p in patches)
@@ -258,16 +284,16 @@ addLayersControls
 }}
 meshQualityControls
 {{
- maxNonOrtho {70 if relaxed else 65}; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;
- minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02;
+ maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80;
+ minVol {min_volume}; minTetQuality 1e-15; minArea -1; minTwist 0.02;
  minDeterminant 0.001; minFaceWeight 0.02; minVolRatio 0.01; minTriangleTwist -1;
- nSmoothScale 4; errorReduction 0.75; relaxed {{ maxNonOrtho 75; }}
+ nSmoothScale 4; errorReduction 0.75; relaxed {{ maxNonOrtho {snap_relaxed}; }}
 }}
 writeFlags (scalarLevels layerSets layerFields);
 mergeTolerance 1e-6;
 """)
     write(folder,"constant/transportProperties",f"transportModel Newtonian;\nnu [0 2 -1 0 0 0 0] {spec.fluid.dynamic_viscosity/spec.fluid.density};")
-    write(folder,'system/meshQualityDict','maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-13; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.02; minVolRatio 0.01; minTriangleTwist -1;')
+    write(folder,'system/meshQualityDict',f'maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol {min_volume}; minTetQuality 1e-15; minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.02; minVolRatio 0.01; minTriangleTwist -1;')
     turbulence="simulationType laminar;" if spec.flow.turbulence=="laminar" else "simulationType RAS;\nRAS { RASModel kOmegaSST; turbulence on; printCoeffs on; }"
     write(folder,"constant/turbulenceProperties",turbulence)
     values={"U":("[0 1 -1 0 0 0 0]",vector(spec.flow.velocity())),"p":("[0 2 -2 0 0 0 0]","0")}

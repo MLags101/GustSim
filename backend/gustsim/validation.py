@@ -6,6 +6,14 @@ from .models import SimulationSpec, Boundary
 
 DOMAIN_PATCHES = ["inlet", "outlet", "front", "back", "ground", "top"]
 
+# Smallest model length treated as real, in metres (the reference length of a smaller model is floored).
+MIN_LENGTH = 1e-6
+
+# Outer prism layer against the surface cell it meets. snappyHexMesh removes layers whose interface
+# breaks minFaceWeight 0.02 (thickness / (thickness + cell)); tiers aim above it with a margin.
+OUTER_LAYER_MINIMUM = 0.02/0.98
+OUTER_LAYER_TARGET = 0.06
+
 TARGET_YPLUS = {"wall_function": 50.0, "resolved": 1.0}
 
 
@@ -33,10 +41,9 @@ def first_layer_thickness(spec, reference_speed=None):
     known after solving.
     """
     speed = reference_speed if reference_speed is not None else spec.flow.speed
-    if spec.rotation.enabled:
-        # A static rotor has no freestream, so the blade tip sets the near-wall flow.
-        tip = 2*math.pi*abs(spec.rotation.rpm)/60*max(spec.rotation.blade_radius, 1e-9)
-        speed = max(speed, tip)
+    for zone in spec.rotating_zones():
+        # A static rotor has no freestream, so the fastest blade tip sets the near-wall flow.
+        speed = max(speed, 2*math.pi*abs(zone.rpm)/60*max(zone.blade_radius, 1e-9))
     length = max(spec.references.length, 1e-9)
     density, viscosity = spec.fluid.density, spec.fluid.dynamic_viscosity
     target = TARGET_YPLUS.get(spec.mesh.wall_treatment, 50.0)
@@ -105,8 +112,16 @@ def layer_plan(spec):
         feasible += 1
     requested_stack = layer_stack_thickness(first, ratio, requested)
     fits = feasible == requested
+    # The opposite failure: an outer layer so much thinner than the cell it meets that the mesh
+    # quality limits reject the interface and snappyHexMesh drops the stack.
+    outer = first * ratio ** (requested - 1) if requested else 0.0
+    too_thin = bool(fits and requested and surface > 0 and outer < OUTER_LAYER_MINIMUM * surface)
     if requested == 0:
         detail = "No near-wall layers were requested."
+    elif too_thin:
+        detail = (f"The outer near-wall layer ({outer*1000:.3g} mm) is too thin against the {surface*1000:.3g} mm surface cell; "
+                  "snappyHexMesh is likely to drop the layers there. Add layers, thicken the first layer or refine the surface. "
+                  "Achieved coverage is measured after meshing.")
     elif fits:
         detail = (f"{requested} requested layers fit inside the {surface*1000:.3g} mm surface cell "
                   f"(stack {requested_stack*1000:.3g} mm). This is a geometric check; achieved coverage is measured after meshing.")
@@ -116,13 +131,13 @@ def layer_plan(spec):
                   "snappyHexMesh grows into. Reduce the layer count or refine the surface. Achieved coverage is still measured after meshing.")
     return {"background_cell_m": background, "surface_cell_m": surface, "refinement_level": level,
             "requested_layers": requested, "feasible_layers": feasible, "fits": fits,
-            "requested_stack_m": requested_stack, "feasible_stack_m": total, "detail": detail}
+            "requested_stack_m": requested_stack, "feasible_stack_m": total, "outer_layer_m": outer, "too_thin": too_thin, "detail": detail}
 
 
 def defaults(identifier):
     meta = db.geometry(identifier)
     lo, hi = np.asarray(meta["bounds"])
-    length = max(float(max(hi-lo)), 0.01)
+    length = max(float(max(hi-lo)), MIN_LENGTH)
     low = lo - length*np.array([3,3,3])
     high = hi + length*np.array([8,3,3])
     spec = SimulationSpec(geometry_id=identifier, name=meta["filename"].rsplit('.',1)[0]+" · baseline")
@@ -133,7 +148,7 @@ def defaults(identifier):
     # True silhouette along the reference travel direction, not the YZ bounding-box face:
     # a box face is only correct when the flow runs along +X and ignores the actual shape.
     mesh,_=load(identifier)
-    spec.references.area=float(max(projected_area(mesh,spec.references.drag_axis),1e-6))
+    spec.references.area=float(max(projected_area(mesh,spec.references.drag_axis),MIN_LENGTH**2))
     spec.references.length=length
     spec.mesh.first_layer_m=first_layer_thickness(spec)
     spec.boundaries=[Boundary(patch="inlet",kind="velocity_inlet"),Boundary(patch="outlet",kind="pressure_outlet")]
@@ -269,6 +284,15 @@ def validate(spec: SimulationSpec):
         warnings.append("Wall-resolved treatment usually requires more layers; verify first-cell y+ and layer coverage")
     if spec.flow.speed==0:
         warnings.append("Freestream force coefficients are undefined at zero reference speed")
+    elif spec.mode=="external":
+        # Drag and lift are projections on the reference axes, so a flow turned without them
+        # reports body-axis loads as drag and lift. Presets, trim and sweeps turn both.
+        drag=np.asarray(spec.references.drag_axis,dtype=float);wind=np.asarray(spec.flow.velocity(),dtype=float)
+        size=float(np.linalg.norm(drag))*float(np.linalg.norm(wind))
+        angle=math.degrees(math.acos(float(np.clip(drag@wind/size,-1,1)))) if size>0 else 180.0
+        if angle>0.5:
+            warnings.append(f"The drag axis is {angle:.3g} degrees off the flow direction, so the drag and lift coefficients "
+                            "are not wind-axis values; turn the drag and lift axes with the angle of attack or sideslip")
     if spec.use_case and spec.use_case.kind=='aerodynamics':
         # Catch a travel direction edited after the area was confirmed: the stored area
         # would still describe the old direction and silently bias Cd.
@@ -278,7 +302,7 @@ def validate(spec: SimulationSpec):
                             f"projected along the current travel direction ({silhouette:.4g} m²); "
                             "confirm which area the drag coefficient should use")
     plan = layer_plan(spec)
-    if spec.mesh.layers and not plan["fits"]:
+    if spec.mesh.layers and (not plan["fits"] or plan["too_thin"]):
         warnings.append(plan["detail"])
     for feature in unsupported_features(spec):
         errors.append(f"{feature} is not available in this build of the case compiler")

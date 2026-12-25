@@ -6,7 +6,9 @@ recorded in layers.json `missing` with its reason and never removes the other la
 
 Conventions written into every layer: SI units, gauge pressure in Pa (rho * kinematic p),
 coefficients against the freestream (or inlet) dynamic pressure, `wall_shear_pa` = stress the
-fluid exerts on the wall (aligned with the near-wall flow, i.e. -rho * OpenFOAM wallShearStress),
+fluid exerts on the wall (aligned with the near-wall flow; the incompressible solvers write
+wallShearStress per unit density, the compressible ones in Pa), `sensitivity` = change of the
+objective force per metre of inward displacement and square metre of surface,
 and surface normals pointing out of the body into the fluid.
 """
 import json
@@ -173,7 +175,9 @@ class Package:
                 self.put(attributes, 'Cp', p/self.q_kin)
         tau = self.get(attributes, 'wallShearStress')
         if tau is not None:
-            shear = -self.rho*tau
+            # The function object stores devReff (m^2/s^2) for incompressible turbulence models and
+            # devRhoReff, already in Pa, for compressible ones.
+            shear = -tau if self.compressible else -self.rho*tau
             magnitude = np.linalg.norm(shear, axis=1)
             self.put(attributes, 'wall_shear_pa', shear)
             self.put(attributes, 'wall_shear_mag', magnitude)
@@ -184,8 +188,10 @@ class Package:
             if 'Sens' in name or name == 'sensitivity':
                 values = self.get(attributes, name)
                 if values is not None and values.ndim == 1:
-                    # OpenFOAM's face sensitivity, kept under one name for the viewer.
-                    self.put(attributes, 'sensitivity', values)
+                    # OpenFOAM's face sensitivity is that of the force coefficient per unit face
+                    # area; the plan's q*A scale gives N/m^3. One name for the viewer.
+                    scale = 1.0 if name == 'sensitivity' else float(self.plan.get('sensitivity_scale', 1.0))
+                    self.put(attributes, 'sensitivity', values*scale)
             elif name == 'alpha.water':
                 values = self.get(attributes, name)
                 if values is not None and values.ndim == 1:
@@ -337,7 +343,7 @@ class Package:
             decimate.SetVolumePreservation(1)
             decimate.AttributeErrorMetricOn()
             decimate.Update()
-            surface = decimate.GetOutput()
+            surface = self.restore_cell_data(surface, decimate.GetOutput())
         try:
             self.near_wall_velocity(surface)
         except Exception as e:
@@ -349,6 +355,26 @@ class Package:
                    near_wall_offset_m=getattr(self, 'near_wall_offset_m', None))
         np.savez_compressed(self.out/'surface/object_faces.npz', patch_names=np.asarray(names),
                             **{k: np.concatenate(v) for k, v in faces.items() if v})
+
+    def restore_cell_data(self, source, target):
+        """vtkQuadricDecimation drops cell arrays. Give each remaining triangle the values (part,
+        patch, face pressure, ...) of the original face nearest to its centre."""
+        points = self.np.vtk_to_numpy(target.GetPoints().GetData()).astype(float)
+        centres = points[self.np.vtk_to_numpy(target.GetPolys().GetConnectivityArray()).reshape(-1, 3)].mean(axis=1)
+        locator = self.data.vtkStaticCellLocator()
+        locator.SetDataSet(source)
+        locator.BuildLocator()
+        closest, cell, sub, distance = [0.0]*3, self.core.reference(0), self.core.reference(0), self.core.reference(0.0)
+        nearest = np.empty(len(centres), np.int64)
+        for i, centre in enumerate(centres):
+            locator.FindClosestPoint(centre, closest, cell, sub, distance)
+            nearest[i] = cell.get()
+        for i in range(source.GetCellData().GetNumberOfArrays()):
+            array = source.GetCellData().GetArray(i)
+            if array is not None:
+                values = self.np.vtk_to_numpy(array)
+                self.put(target.GetCellData(), array.GetName(), values[nearest], dtype=values.dtype)
+        return target
 
     def near_wall_velocity(self, surface):
         """|U| a short distance off the wall (the wall velocity is zero): each point is moved along

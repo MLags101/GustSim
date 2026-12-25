@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, CircleAlert, Loader2, RotateCcw, Square, StopCircle } from 'lucide-react';
+import { Check, CircleAlert, Loader2, Pencil, RotateCcw, Square, StopCircle } from 'lucide-react';
 import { post } from '../../api/client';
 import { isActive, useMonitor, useRun, useRunEvents } from '../../api/queries';
 import type { Finding, Run, Simulation } from '../../api/types';
 import { SeriesChart } from '../../charts/SeriesChart';
 import { Badge, Card, Check as CheckBox, Notice, ProgressBar, cx, significant, toast } from '../../ui';
 import { ViewerFrame } from '../../viewer/ViewerFrame';
+import { meshOwner } from './status';
 
 const ITERATING = ['solve_startup', 'solve', 'transient', 'sliding', 'free_surface', 'adjoint_decompose', 'adjoint'];
 
@@ -59,6 +61,7 @@ function MeshReview({ simulation, mesh }: { simulation: Simulation; mesh: Run })
   const [acknowledged, setAcknowledged] = useState(false);
   const [plane, setPlane] = useState('mesh-preview.vtp');
   const client = useQueryClient();
+  const owner = meshOwner(simulation);
   async function proceed() {
     try { await post(`/simulations/${simulation.id}/continue?acknowledge_warnings=${acknowledged}`); client.invalidateQueries({ queryKey: ['simulation', simulation.id] }); toast.success('Mesh reviewed; the solve is queued.'); }
     catch (e) { toast.error(e); }
@@ -74,7 +77,9 @@ function MeshReview({ simulation, mesh }: { simulation: Simulation; mesh: Run })
       <div className="space-y-3">
         <MeshEvidence run={mesh} />
         <ul className="space-y-1.5">{findings.filter((f) => f.status !== 'pass').map((f) => <li key={f.code} className="text-sm"><span className={cx('mr-1.5 text-xs font-bold uppercase', f.status === 'review' ? 'text-warning' : f.status === 'fail' ? 'text-danger' : 'text-muted')}>{f.status}</span>{f.detail}</li>)}</ul>
-        {blocking.length ? <Notice tone="bad">The mesh is missing required evidence; it cannot be used. Retry with refined settings.</Notice> : <>
+        {owner ? <Notice tone="active" title="This mesh is shared">Another simulation of the batch built it. Review it there once; every member that shares it then continues.
+          <div className="mt-2"><Link href={`/simulations/${owner}/progress`} className="btn-primary btn-sm">Open the mesh review</Link></div></Notice>
+        : blocking.length ? <Notice tone="bad">The mesh is missing required evidence; it cannot be used. Retry with refined settings.</Notice> : <>
           {reviews.length > 0 && <CheckBox checked={acknowledged} onChange={setAcknowledged}>I inspected the mesh and the findings above.</CheckBox>}
           <button className="btn-primary w-full" disabled={reviews.length > 0 && !acknowledged} onClick={proceed}>Use this mesh and solve</button>
         </>}
@@ -136,12 +141,13 @@ export function ProgressView({ simulation }: { simulation: Simulation }) {
         {run && isActive(run.status) && <ProgressBar value={run.progress?.percent ?? 5} label={run.progress?.label} />}
         {simulation.status === 'queued' && !run?.started && <p className="hint">Waiting for the compute worker. Jobs run one at a time per lane.</p>}
         {failed && <Notice tone="bad" title="This attempt failed">{simulation.error || run?.error || 'See the log for details.'}</Notice>}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {stoppable && <button className="btn-primary btn-sm" onClick={finish} disabled={stopping}
             title="Write the current iteration, skip any remaining iterating stages and package the results. The run is reported as stopped by you, not as converged.">
             <StopCircle size={13} />{stopping ? 'Stopping…' : 'Stop and use current results'}</button>}
-          {isActive(simulation.status) && <button className="btn-secondary btn-sm" onClick={cancel}><Square size={13} />Cancel</button>}
+          {(isActive(simulation.status) || simulation.status === 'awaiting_review') && <button className="btn-secondary btn-sm" onClick={cancel}><Square size={13} />Cancel</button>}
           {failed && <button className="btn-primary btn-sm" onClick={retry}><RotateCcw size={13} />Retry as a new attempt</button>}
+          {(failed || simulation.status === 'awaiting_review') && simulation.project_id && <Link href={`/setup/${simulation.project_id}`} className="btn-secondary btn-sm" title="Opens the draft this was launched from. This simulation keeps its own settings; launching again makes a new one."><Pencil size={13} />Edit setup</Link>}
         </div>
       </div>
     </Card>

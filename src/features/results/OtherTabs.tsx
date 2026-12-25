@@ -7,17 +7,18 @@ import { usePreferences } from '../../state/preferences';
 import { formatQuantity, significant } from '../../lib/units';
 import { Card, EmptyState, EvidenceStrip, Metric, Notice, toast } from '../../ui';
 
-/** Whether a run has anything for the Elements section (rotors, wheels, radiators, openings, internal flow). */
+/** Whether a run has anything for the Elements section (rotors, propeller disks, wheels, radiators, openings, internal flow). */
 export function hasElements(data: any, run?: Run | null) {
   if (run?.result?.metrics?.pressure_drop_pa != null) return true;
-  return !!data && ['rotating_zones', 'wheels', 'porous', 'openings'].some((key) => (data[key] ?? []).length > 0);
+  return !!data && ['rotating_zones', 'actuator_disks', 'wheels', 'porous', 'openings'].some((key) => (data[key] ?? []).length > 0);
 }
 
 export function ElementsTab({ run, data }: { run: Run; data: any }) {
   const units = usePreferences((s) => s.units);
   const metrics = run.result?.metrics || {};
-  if (!hasElements(data, run)) return <EmptyState title="No elements in this simulation">Rotating parts, wheels, radiators, openings and internal-flow results report here.</EmptyState>;
-  const zones: any[] = data?.rotating_zones ?? [], wheels: any[] = data?.wheels ?? [], porous: any[] = data?.porous ?? [], openings: any[] = data?.openings ?? [];
+  if (!hasElements(data, run)) return <EmptyState title="No elements in this simulation">Rotating parts, propeller disks, wheels, radiators, openings and internal-flow results report here.</EmptyState>;
+  const zones: any[] = data?.rotating_zones ?? [], wheels: any[] = data?.wheels ?? [], porous: any[] = data?.porous ?? [], openings: any[] = data?.openings ?? [], disks: any[] = data?.actuator_disks ?? [];
+  const measured = disks.some((d) => d.measured_through_flow_m_s != null);
   const F = (v: number | null | undefined) => formatQuantity('force', v ?? null, units.force);
   return <div className="space-y-4">
     {zones.map((zone: any) => <Card key={zone.name} title={`Rotor · ${zone.name}`}>
@@ -31,6 +32,16 @@ export function ElementsTab({ run, data }: { run: Run; data: any }) {
         <Metric label="Efficiency η" value={zone.efficiency != null ? `${(zone.efficiency * 100).toFixed(1)} %` : '—'} help={zone.efficiency == null ? 'Propulsive efficiency is undefined at zero advance speed.' : undefined} />
       </div>
     </Card>)}
+    {disks.length > 0 && <Card title="Propellers (actuator disks)">
+      <div className="overflow-x-auto"><table className="table-clean"><thead><tr><th>Disk</th><th className="text-right">Diameter</th><th className="text-right">Thrust (set)</th><th className="text-right">Disk loading</th>
+        <th className="text-right">Induced velocity (ideal)</th><th className="text-right">Power (ideal)</th>{measured && <th className="text-right">Flow through (simulated)</th>}</tr></thead>
+        <tbody>{disks.map((d: any) => <tr key={d.name}><td className="font-medium">{d.name}</td>
+          <td className="text-right tabular-nums">{formatQuantity('length', d.diameter_m, units.length, 3)}</td><td className="text-right tabular-nums">{F(d.thrust_n)}</td>
+          <td className="text-right tabular-nums">{formatQuantity('pressure', d.disk_loading_pa, units.pressure)}</td><td className="text-right tabular-nums">{formatQuantity('speed', d.induced_velocity_m_s, units.speed)}</td>
+          <td className="text-right tabular-nums">{formatQuantity('power', d.ideal_power_w, units.power)}</td>
+          {measured && <td className="text-right tabular-nums">{formatQuantity('speed', d.measured_through_flow_m_s ?? null, units.speed)}</td>}</tr>)}</tbody></table></div>
+      {disks[0].basis && <p className="hint mt-2">{disks[0].basis}.</p>}
+    </Card>}
     {wheels.length > 0 && <Card title="Wheels">
       <table className="table-clean"><thead><tr><th>Wheel</th><th className="text-right">Radius</th><th className="text-right">Speed</th><th className="text-right">Drag</th><th className="text-right">Lift</th></tr></thead>
         <tbody>{wheels.map((w: any) => <tr key={w.name}><td className="font-medium">{w.name}</td>

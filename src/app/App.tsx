@@ -8,6 +8,7 @@ import { resolvedTheme, usePreferences } from '../state/preferences';
 import { Spinner, Toasts, Notice } from '../ui';
 import { TopBar } from './TopBar';
 import { BrowserTools } from '../agent/BrowserTools';
+import { ImportTray } from '../features/import/ImportTray';
 import { DashboardPage } from '../features/dashboard/DashboardPage';
 import { isShare, share } from '../share/bundle';
 import { ShareBar } from './ShareBar';
@@ -71,8 +72,8 @@ export function App() {
             <Suspense fallback={<div className="grid flex-1 place-items-center"><Spinner label="Loading" /></div>}>
               <Switch>
                 <Route path="/" component={DashboardPage} />
-                <Route path="/setup/:projectId">{(params) => <SetupPage projectId={params.projectId} />}</Route>
-                <Route path="/simulations/:id/:tab?">{(params) => <SimulationPage id={params.id} tab={params.tab} />}</Route>
+                <Route path="/setup/:projectId">{(params) => <SetupPage key={params.projectId} projectId={params.projectId} />}</Route>
+                <Route path="/simulations/:id/:tab?">{(params) => <SimulationPage key={params.id} id={params.id} tab={params.tab} />}</Route>
                 <Route path="/batches/:id">{(params) => <BatchPage id={params.id} />}</Route>
                 <Route path="/compare" component={ComparePage} />
                 <Route path="/settings" component={SettingsPage} />
@@ -81,6 +82,7 @@ export function App() {
             </Suspense>
           </main>
         </div>
+        <ImportTray />
         <BrowserTools />
       </Router>
       <Toasts />

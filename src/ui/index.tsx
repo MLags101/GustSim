@@ -1,7 +1,7 @@
 import * as RadixDialog from '@radix-ui/react-dialog';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { create } from 'zustand';
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CircleAlert, CircleCheck, FlaskConical, Info, Loader2, X } from 'lucide-react';
 import { evidence, toneClass, type Tone } from '../lib/evidence';
 import { UNITS, fromDisplay, significant, toDisplay, type Quantity } from '../lib/units';
@@ -39,9 +39,43 @@ export function EvidenceStrip({ block, compact = false }: { block?: Partial<Stat
   </dl>;
 }
 
+/** Arrow, Home and End keys for a group where one item is chosen (WAI-ARIA radio group). Focus
+ *  and selection move together and skip disabled items; Tab enters and leaves the group once. */
+export function radioTarget<T extends string>(key: string, options: { value: T; disabled?: boolean }[], from: T): T | null {
+  const usable = options.filter((o) => !o.disabled);
+  if (!usable.length) return null;
+  const at = usable.findIndex((o) => o.value === from);
+  if (key === 'Home') return usable[0].value;
+  if (key === 'End') return usable[usable.length - 1].value;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return usable[(at + 1) % usable.length].value;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return usable[(Math.max(at, 0) - 1 + usable.length) % usable.length].value;
+  return null;
+}
+
+export function useRadioKeys<T extends string>(value: T, options: { value: T; disabled?: boolean }[], onChange: (value: T) => void) {
+  const items = useRef(new Map<T, HTMLButtonElement>());
+  // The chosen item takes the Tab stop; without a usable choice the first usable item does.
+  const stop = (options.find((o) => o.value === value && !o.disabled) || options.find((o) => !o.disabled))?.value;
+  return (option: { value: T }) => ({
+    tabIndex: option.value === stop ? 0 : -1,
+    ref: (el: HTMLButtonElement | null) => { if (el) items.current.set(option.value, el); else items.current.delete(option.value); },
+    onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const next = radioTarget(event.key, options, option.value);
+      if (next === null) return;
+      event.preventDefault();
+      // The 3D view has its own keys; a key used here is done.
+      event.stopPropagation();
+      items.current.get(next)?.focus();
+      if (next !== value) onChange(next);
+    },
+  });
+}
+
 export function Segmented<T extends string>({ value, options, onChange, label, size = 'md' }: { value: T; options: { value: T; label: ReactNode; disabled?: boolean; title?: string }[]; onChange: (value: T) => void; label: string; size?: 'sm' | 'md' }) {
+  const keys = useRadioKeys(value, options, onChange);
   return <div className="seg" role="radiogroup" aria-label={label}>
-    {options.map((option) => <button key={option.value} type="button" role="radio" aria-checked={value === option.value} data-active={value === option.value}
+    {options.map((option) => <button key={option.value} {...keys(option)} type="button" role="radio" aria-checked={value === option.value} data-active={value === option.value}
       title={option.title} disabled={option.disabled} onClick={() => onChange(option.value)}
       className={cx('seg-item disabled:opacity-40', size === 'sm' && 'px-2 py-1 text-xs')}>{option.label}</button>)}
   </div>;
@@ -49,9 +83,10 @@ export function Segmented<T extends string>({ value, options, onChange, label, s
 
 /** Viewer field pills (surface or volume), floating over the 3D view. */
 export function Pills<T extends string>({ value, options, onChange, label }: { value: T; options: { value: T; label: ReactNode; disabled?: boolean; title?: string }[]; onChange: (value: T) => void; label: string }) {
+  const keys = useRadioKeys(value, options, onChange);
   return <div className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full bg-[var(--pill-bar)] p-1 shadow-sm backdrop-blur scrollbar-thin" role="radiogroup" aria-label={label}>
     <span className="shrink-0 px-2 text-[10px] font-semibold uppercase tracking-wider text-ink-2/70" aria-hidden>{label}</span>
-    {options.map((option) => <button key={option.value} type="button" role="radio" aria-checked={value === option.value} title={option.title} disabled={option.disabled}
+    {options.map((option) => <button key={option.value} {...keys(option)} type="button" role="radio" aria-checked={value === option.value} title={option.title} disabled={option.disabled}
       onClick={() => onChange(option.value)}
       className={cx('shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40',
         value === option.value ? 'bg-surface text-accent-ink shadow-sm ring-1 ring-accent/50' : 'text-ink-2 hover:bg-surface/70')}>{option.label}</button>)}
@@ -160,11 +195,20 @@ export function Spinner({ label = 'Loading' }: { label?: string }) {
   return <span role="status" className="inline-flex items-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin" />{label}</span>;
 }
 
-export function ProgressBar({ value, label, tone = 'accent' }: { value: number; label?: string; tone?: 'accent' | 'warning' }) {
-  const pct = Math.max(0, Math.min(100, value));
+/** Something could not be loaded: what, why, and a way to ask again. */
+export function LoadError({ title, error, onRetry, children }: { title: string; error?: unknown; onRetry?: () => void; children?: ReactNode }) {
+  const detail = error instanceof Error ? error.message : error ? String(error) : '';
+  return <Notice tone="bad" title={title}>{detail}{children}
+    {onRetry && <div className="mt-2"><button className="btn-secondary btn-sm" onClick={onRetry}>Try again</button></div>}
+  </Notice>;
+}
+
+/** Progress in percent; null while the amount of work is unknown. */
+export function ProgressBar({ value, label, tone = 'accent' }: { value: number | null; label?: string; tone?: 'accent' | 'warning' }) {
+  const pct = value === null ? null : Math.max(0, Math.min(100, value));
   return <div className="space-y-1">
-    <div className="h-2 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
-      <div className={cx('h-full rounded-full transition-[width] duration-500', tone === 'accent' ? 'bg-accent' : 'bg-warning')} style={{ width: `${pct}%` }} />
+    <div className="h-2 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-valuenow={pct === null ? undefined : Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={label}>
+      <div className={cx('h-full rounded-full transition-[width] duration-500', tone === 'accent' ? 'bg-accent' : 'bg-warning', pct === null && 'animate-pulse')} style={{ width: `${pct ?? 100}%` }} />
     </div>
     {label && <p className="hint">{label}</p>}
   </div>;

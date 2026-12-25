@@ -315,7 +315,14 @@ def cancel(identifier:str):
     # Nothing polls the cancel flag during inline case compilation, so a stranded
     # "generating" run is marked cancelled directly, like a queued one.
     db.update(identifier,cancel=1,**({"status":"cancelled","stage":"cancelled"} if run["status"] in ("queued","generating") else {}))
+    refresh_simulation(identifier)
     return db.run(identifier)
+
+def refresh_simulation(run_id):
+    """Keep the dashboard in step when an attempt was changed directly."""
+    from . import pipeline
+    simulation_id=pipeline.simulation_of(run_id)
+    if simulation_id:pipeline.refresh(simulation_id)
 
 @app.post("/api/runs/{identifier}/finish")
 def finish(identifier:str):
@@ -326,12 +333,13 @@ def finish(identifier:str):
     if run["kind"]!="solve" or run["status"]!="running":raise ValueError("Only a running solve can be stopped early")
     db.update(identifier,finish=1)
     db.event(identifier,{"stage":run["stage"],"message":"Stop requested: the solver writes its current iteration, then the results are packaged"})
+    refresh_simulation(identifier)
     return db.run(identifier)
 
 @app.post("/api/runs/{identifier}/retry",status_code=202)
 def retry(identifier:str,guided:bool=False):
     r=db.run(identifier)
-    if r["status"] in ("queued","running"):raise ValueError("Wait for the current attempt to stop")
+    if r["status"] in ("queued","running","generating"):raise ValueError("Wait for the current attempt to stop")
     if r["kind"]=="view":
         # A view job's parent is the solved run it extracts from; pointing it at the previous
         # job id would hide the retry from GET /runs/{id}/views forever.
@@ -339,15 +347,33 @@ def retry(identifier:str,guided:bool=False):
         return db.enqueue(r["spec"],"view",r["study_id"],r["spec"]["run_id"])
     if r["kind"] in ("package","report"):
         # Post-lane documents belong to the solved run, not to the failed job.
-        return db.enqueue(r["spec"],r["kind"],parent_id=r["parent_id"],retry_of=identifier,attempt=(r.get('attempt') or 1)+1,
-                          simulation_id=r.get('simulation_id'))
+        resume_simulation(identifier)
+        job=db.enqueue(r["spec"],r["kind"],parent_id=r["parent_id"],retry_of=identifier,attempt=(r.get('attempt') or 1)+1,
+                       simulation_id=r.get('simulation_id'))
+        refresh_simulation(job['id'])
+        return job
     if r["kind"] in ("import","prepare"):
         if not db.lane_online('cad'):raise HTTPException(503,"Start the CAD worker to retry this job")
         return db.enqueue({**r["spec"],'upload_job':r["spec"].get('upload_job',identifier)} if r["kind"]=="import" else r["spec"],
                           r["kind"],parent_id=identifier,retry_of=identifier,attempt=(r.get('attempt') or 1)+1)
     if r["kind"]!="case" and not db.worker_status()["online"]:
         raise HTTPException(503,"Compute worker is offline. Start the Linux worker before queuing a mesh or solve.")
-    return db.enqueue(r["spec"],'mesh' if guided and r['kind']=='solve' else r["kind"],r["study_id"],identifier,retry_of=identifier,attempt=(r.get('attempt') or 1)+1,simulation_id=r.get('simulation_id'))
+    if r.get('simulation_id') and any(a['status'] in ('queued','running') for a in db.runs(compact=True,kinds=('mesh','solve'),simulation_id=r['simulation_id'])):
+        raise ValueError("Another attempt of this simulation is already waiting or running")
+    kind='mesh' if guided and r['kind']=='solve' else r['kind']
+    resume_simulation(identifier)
+    # The parent stays what the attempt was made from (the mesh of a solve, the solve of a design
+    # step), so a retried solve reuses its reviewed mesh. `retry_of` records the failed attempt.
+    job=db.enqueue(r["spec"],kind,r["study_id"],identifier if kind=='mesh' else r['parent_id'] or identifier,retry_of=identifier,
+                   attempt=(r.get('attempt') or 1)+1,simulation_id=r.get('simulation_id'))
+    refresh_simulation(job['id'])
+    return job
+
+def resume_simulation(run_id):
+    """Retrying an attempt takes back an earlier cancellation of its simulation."""
+    from . import pipeline
+    simulation_id=pipeline.simulation_of(run_id)
+    if simulation_id:pipeline.set_cancelled(simulation_id,False)
 
 @app.get("/api/runs/{identifier}/events")
 async def events(identifier:str,request:Request,after:int=0):
@@ -365,14 +391,16 @@ async def events(identifier:str,request:Request,after:int=0):
             for event in events:
                 cursor=event["id"]
                 yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+            if len(events)>=db.EVENT_BATCH:continue  # a long log: send all of it before checking the status
             yield ': heartbeat\n\n'
             status=(await run_in_threadpool(db.run,identifier))["status"]
             if status not in ("queued","running"):
                 # Drain anything written between the event read and the status read,
                 # otherwise the final error or completion message is lost to the client.
-                for event in await run_in_threadpool(db.events,identifier,cursor):
-                    cursor=event["id"]
-                    yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+                while events:=await run_in_threadpool(db.events,identifier,cursor):
+                    for event in events:
+                        cursor=event["id"]
+                        yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
                 yield 'event: done\ndata: {}\n\n'
                 return
             await asyncio.sleep(1)
@@ -385,6 +413,9 @@ def study(sweep:Sweep,guided:bool=False):
         data=sweep.spec.model_dump()
         target={"speed":"flow","alpha_deg":"flow","rpm":"rotation","surface_level":"mesh"}[sweep.parameter]
         data[target][sweep.parameter]=value
+        if sweep.parameter=='alpha_deg':
+            from .batches import follow_flow
+            follow_flow(sweep.spec.model_dump(),data)
         data["name"]=f"{sweep.spec.name} · {sweep.parameter}={value}"
         item=SimulationSpec.model_validate(data)
         report=validation.validate(item)
@@ -565,18 +596,21 @@ def queue_package(identifier:str):
     run=db.run(identifier)
     if run['kind']!='solve' or run['status']!='completed':raise ValueError('Only a completed solve has a results package')
     from .jobs.package import enqueue,job_id
-    existing=next((r for r in db.runs(kinds=('package',),limit=500) if r['parent_id']==identifier and r['status'] in ('queued','running')),None)
+    previous=db.runs(compact=True,kinds=('package',),parent_id=identifier,limit=500)
+    existing=next((r for r in previous if r['status'] in ('queued','running')),None)
     if existing:return existing
-    attempt=1+sum(1 for r in db.runs(kinds=('package',),limit=500) if r['parent_id']==identifier)
-    if attempt==1:return enqueue(identifier)
-    return db.enqueue({'run_id':identifier},'package',parent_id=identifier,identifier=job_id(identifier,attempt),attempt=attempt)
+    resume_simulation(identifier)
+    attempt=1+len(previous)
+    job=enqueue(identifier) if attempt==1 else db.enqueue({'run_id':identifier},'package',parent_id=identifier,identifier=job_id(identifier,attempt),attempt=attempt)
+    refresh_simulation(identifier)
+    return job
 
 @app.post('/api/runs/{identifier}/report',status_code=202)
 def queue_report(identifier:str):
     run=db.run(identifier)
     if run['kind']!='solve' or run['status']!='completed':raise ValueError('Only a completed solve has a report')
     from .jobs.report import enqueue
-    previous=[r for r in db.runs(kinds=('report',),limit=500) if r['parent_id']==identifier]
+    previous=db.runs(compact=True,kinds=('report',),parent_id=identifier,limit=500)
     active=next((r for r in previous if r['status'] in ('queued','running')),None)
     return active or enqueue(identifier,attempt=len(previous)+1)
 

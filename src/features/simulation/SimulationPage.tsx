@@ -3,12 +3,14 @@ import { Link, useLocation } from 'wouter';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useQueryClient } from '@tanstack/react-query';
 import { Activity, ArrowLeft, BarChart3, Boxes, Copy, Download, GitCompareArrows, Info, Lightbulb, Pencil, Spline, Wind } from 'lucide-react';
-import { api, patch, post } from '../../api/client';
+import { isMissing, patch, post } from '../../api/client';
 import { qk, useDocument, useForces, useInsights, useManifest, useRun, useSimulation } from '../../api/queries';
-import { EmptyState, EvidenceStrip, ExperimentalBadge, Spinner, Tip, cx, toast } from '../../ui';
+import { EmptyState, EvidenceStrip, ExperimentalBadge, LoadError, Spinner, Tip, cx, toast } from '../../ui';
 import { StatusBadge } from '../dashboard/DashboardPage';
 import { ProgressView, StageTimeline } from './ProgressView';
-import { FlowTab } from '../results/FlowTab';
+import { resultsNote } from './status';
+import { duplicateWorkspace } from '../setup/duplicate';
+import { FlowTab, useBuildPackage } from '../results/FlowTab';
 import { ForcesTab } from '../results/ForcesTab';
 import { InsightsTab } from '../results/InsightsTab';
 import { CompareTab } from '../results/CompareTab';
@@ -42,6 +44,8 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
   const [, navigate] = useLocation();
   const client = useQueryClient();
   const [editing, setEditing] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
+  const packaging = useBuildPackage(resultsId);
   // The results package is written onto the solve run by a later job; the run itself is
   // already complete, so refresh it (and its documents) whenever the simulation advances.
   const progress = sim ? `${resultsId}/${sim.status}/${sim.stage}` : null;
@@ -55,27 +59,30 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
     seen.current = progress;
   }, [client, progress, resultsId]);
 
-  if (simulation.isError) return <EmptyState title="Simulation not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>;
-  if (!sim || (resultsId && !run.data && run.isFetching)) return <div className="grid flex-1 place-items-center"><Spinner label="Loading simulation" /></div>;
+  const problem = (title: string, query: { error: unknown; refetch: () => unknown }) => <div className="mx-auto w-full max-w-xl p-6"><LoadError title={title} error={query.error} onRetry={() => query.refetch()}> Trying again automatically.</LoadError></div>;
+  if (!sim && simulation.isError) return isMissing(simulation.error)
+    ? <EmptyState title="Simulation not found"><Link href="/" className="btn-primary mt-2">Back to simulations</Link></EmptyState>
+    : problem('The simulation could not be loaded', simulation);
+  if (sim && resultsId && !run.data && run.isError) return problem('The results could not be loaded', run);
+  if (!sim || (resultsId && !run.data)) return <div className="grid flex-1 place-items-center"><Spinner label="Loading simulation" /></div>;
   const hasResults = !!resultsId && !!run.data;
   const showDesign = !!sim.setup_summary.design || !!run.data?.spec?.design?.enabled;
   const showElements = hasElements(elements.data, run.data);
   const TABS = ALL_TABS.filter(([key]) => (showDesign || key !== 'design') && (showElements || key !== 'elements') && !(isShare && SHARE_HIDDEN.includes(key)));
   const active = tab && TABS.some(([k]) => k === tab) ? tab : hasResults ? 'flow' : 'progress';
+  const note = hasResults ? resultsNote(sim) : null;
   const legacy = hasResults && !packaged && sim.status === 'completed';
 
   async function duplicate() {
+    setDuplicating(true);
     try {
-      // Start from the original draft's intent when it exists, else from the model alone.
-      const source = sim!.project_id ? await api<{ workspace?: any }>(`/projects/${sim!.project_id}`).catch(() => null) : null;
-      const workspace = source?.workspace?.geometry_id === sim!.geometry.id
-        ? { version: 2, geometry_id: sim!.geometry.id, intent: source.workspace.intent, overrides: source.workspace.overrides }
-        : { version: 2, geometry_id: sim!.geometry.id };
-      const project = await post<{ id: string }>('/projects', { name: `${sim!.name} (variant)`, workspace });
+      const workspace = await duplicateWorkspace(sim!);
+      const project = await post<{ id: string }>('/projects', { name: `${sim!.name.slice(0, 110)} (variant)`, workspace });
       client.invalidateQueries({ queryKey: qk.projects });
-      toast.info('A new draft starts from the same model; adjust it and launch a variant.');
+      const same = workspace.origin?.basis === 'spec' && !workspace.origin.differs.length;
+      toast.info(same ? 'The new draft has this simulation\'s settings; adjust it and launch a variant.' : 'A new draft was made, but it differs from this simulation. The setup page lists where.');
       navigate(`/setup/${project.id}`);
-    } catch (e) { toast.error(e); }
+    } catch (e) { toast.error(e); setDuplicating(false); }
   }
   async function rename(name: string) {
     setEditing(false);
@@ -99,7 +106,7 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
       </div>
     </div>
     <EvidenceStrip block={sim.status_block} compact />
-    {!isShare && <button className="btn-secondary btn-sm" onClick={duplicate}><Copy size={14} />Duplicate & edit</button>}
+    {!isShare && <button className="btn-secondary btn-sm" disabled={duplicating} onClick={duplicate}><Copy size={14} />{duplicating ? 'Duplicating…' : 'Duplicate & edit'}</button>}
   </header>;
 
   if (!hasResults && sim.status !== 'completed') return <div className="flex min-h-0 flex-1 flex-col">
@@ -120,7 +127,9 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
         </Tip>)}
       </Tabs.List>
       <div className="relative min-w-0 flex-1 bg-bg">
-        {sim.status !== 'completed' && <div className="absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-3 border-b border-line bg-surface/95 px-4 py-2 backdrop-blur"><StageTimeline simulation={sim} /><span className="hint">{sim.stage === 'mesh' || sim.stage === 'review' ? 'A finer mesh is being built from the last solution.' : 'The results package and report are still being built.'}</span></div>}
+        {note && <div className="absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-3 border-b border-line bg-surface/95 px-4 py-2 backdrop-blur"><StageTimeline simulation={sim} /><span className={note.tone === 'bad' ? 'text-xs text-danger' : note.tone === 'warn' ? 'text-xs text-warning' : 'hint'} role={note.tone === 'bad' ? 'alert' : undefined}>{note.text}</span>
+          {note.action === 'package' && !isShare && <button className="btn-secondary btn-sm" disabled={packaging.building} onClick={packaging.build}>{packaging.building ? 'Queuing…' : 'Build the results again'}</button>}
+          {note.action === 'run' && !isShare && <Link href={`/simulations/${id}/progress`} replace className="btn-secondary btn-sm">Open the run</Link>}</div>}
         {TABS.map(([key]) => <Tabs.Content key={key} value={key} className={cx('absolute inset-0 outline-none', !FULL_BLEED.includes(key) && 'overflow-y-auto scrollbar-thin')}>
           {FULL_BLEED.includes(key) ? section(key) : <div className="mx-auto w-full max-w-[1400px] p-4 sm:p-5">{section(key)}</div>}
         </Tabs.Content>)}
@@ -131,7 +140,9 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
   function section(key: string) {
     const r = run.data;
     switch (key) {
-      case 'flow': return r && <FlowTab run={r} manifest={manifest.data || null} legacy={legacy} forces={forces.data || null} />;
+      case 'flow': return r && <FlowTab run={r} manifest={manifest.data || null} legacy={legacy} forces={forces.data || null}
+        problem={manifest.data ? null : packaged && manifest.isError ? { title: 'The results could not be loaded', detail: manifest.error instanceof Error ? manifest.error.message : null, label: 'Try again', retry: () => void manifest.refetch() }
+          : !packaged && note?.action === 'package' ? { title: 'The results package is missing', detail: note.text, label: 'Build the results again', retry: packaging.build } : null} />;
       case 'forces': return r && <ForcesTab run={r} forces={forces.data || null} />;
       case 'elements': return r && <ElementsTab run={r} data={elements.data} />;
       case 'insights': return r && <InsightsTab run={r} manifest={manifest.data || null} insights={insights.data || null} />;

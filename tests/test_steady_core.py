@@ -177,7 +177,8 @@ def test_retry_rules_create_changes_not_mutations(tmp_path):
     data = spec.model_dump()
     failed_boundaries = {'mesh_summary': {'findings': [{'code': 'mesh_boundaries', 'status': 'fail'}]}}
     reason, changes, new, kind = retry.plan('mesh', data, 'Mesh quality, boundary, or rotor-zone check failed', failed_boundaries, tmp_path)
-    assert kind == 'mesh' and changes[0]['path'] == 'mesh.body_level' and new['mesh']['body_level'] == data['mesh']['body_level'] + 1
+    assert kind == 'mesh' and changes[0]['path'] == 'mesh.surface_level' and new['mesh']['surface_level'] == data['mesh']['surface_level'] + 1
+    SimulationSpec.model_validate(new)
     assert data == spec.model_dump(), 'the failed attempt spec is not modified'
     quality_fail = {'mesh_summary': {'findings': [{'code': 'mesh_quality', 'status': 'fail'}]}}
     _, changes, new, _ = retry.plan('mesh', data, 'x', quality_fail, tmp_path)
@@ -199,7 +200,7 @@ def test_failed_attempt_schedules_automatic_retry(tmp_path):
     db.update(job['id'], status='failed', result={'mesh_summary': {'findings': [{'code': 'mesh_boundaries', 'status': 'fail'}]}})
     new = schedule_retry(db.run(job['id']), spec, RuntimeError('boundary check failed'), tmp_path)
     assert new['retry_of'] == job['id'] and new['attempt'] == 2 and new['retry_reason']
-    assert db.run(new['id'])['result']['changes'][0]['path'] == 'mesh.body_level'
+    assert db.run(new['id'])['result']['changes'][0]['path'] == 'mesh.surface_level'
     assert db.run(job['id'])['status'] == 'failed', 'the failed attempt is kept'
     second = db.run(new['id'])
     assert schedule_retry(second, spec, RuntimeError('boundary check failed'), tmp_path) is None, 'auto_retry=1 allows one retry'

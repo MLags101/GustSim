@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { PARAMETERS, parseValues } from './BatchDialog';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PARAMETERS, defaultSpeeds, parseValues } from './BatchDialog';
 
 describe('batch values', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
   it('parses display units into SI and drops duplicates', () => {
     expect(parseValues('36, 72;72  108', 'speed', 'km/h')).toEqual([10, 20, 30]);
     expect(parseValues('0 2.5 5', undefined, undefined)).toEqual([0, 2.5, 5]);
+  });
+  it('starts from speeds it can read back in any locale', () => {
+    // Digit grouping and decimal commas would split one speed into two.
+    const group = vi.spyOn(Number.prototype, 'toLocaleString').mockImplementation(function (this: number) { return String(this).replace('.', ',').replace(/^(\d)(\d{3})/, '$1.$2'); });
+    expect(defaultSpeeds(1000, 'm/s')).toBe('750, 1000, 1250');
+    expect(parseValues(defaultSpeeds(500, 'km/h'), 'speed', 'km/h')).toHaveLength(3);
+    expect(parseValues(defaultSpeeds(1.5, 'm/s'), 'speed', 'm/s')).toEqual([1.13, 1.5, 1.88]);
+    group.mockRestore();
   });
   it('rejects empty or non-numeric entries', () => {
     expect(parseValues('', 'speed', 'm/s')).toBeNull();

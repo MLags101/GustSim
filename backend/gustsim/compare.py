@@ -4,7 +4,7 @@ import hashlib
 import json
 import numpy as np
 from . import config, db
-from .models import SimulationSpec
+from .models import Flow, SimulationSpec
 
 COLUMNS = [
     ('cd', 'Cd', '1', 'coefficients'), ('cl', 'Cl', '1', 'coefficients'), ('cs', 'Cs', '1', 'coefficients'),
@@ -71,6 +71,34 @@ def config_diff(specs):
     return out
 
 
+def wind_axes(spec):
+    """(drag, lift) unit axes when the drag axis follows this run's own free stream, else None."""
+    try:
+        flow, references = Flow.model_validate(spec['flow']), spec['references']
+        velocity, drag, lift = (np.asarray(v, float) for v in (flow.velocity(), references['drag_axis'], references['lift_axis']))
+        velocity, drag, lift = (v/np.linalg.norm(v) for v in (velocity, drag, lift))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if flow.speed <= 0 or not velocity@drag >= np.cos(np.radians(0.5)):
+        return None
+    return drag, lift
+
+
+def same_references(a, b):
+    """Coefficients of two runs share their definition: equal area and length, and either equal
+    axes or wind axes that turned together with the free stream (an angle-of-attack sweep)."""
+    ra, rb = a['references'], b['references']
+    if any(ra.get(k) != rb.get(k) for k in ('area', 'length')):
+        return False
+    if all(json.dumps(ra.get(k)) == json.dumps(rb.get(k)) for k in ('drag_axis', 'lift_axis')):
+        return True
+    wa, wb = wind_axes(a), wind_axes(b)
+    if wa is None or wb is None:
+        return False
+    angle = [float(np.degrees(np.arccos(np.clip(p@q, -1, 1)))) for p, q in zip(wa, wb)]
+    return angle[1] <= angle[0] + 1
+
+
 def compare(run_ids, baseline=None, columns=None):
     if not 2 <= len(run_ids) <= 12:
         raise ValueError('Compare two to twelve runs')
@@ -82,7 +110,7 @@ def compare(run_ids, baseline=None, columns=None):
     if baseline not in run_ids:
         raise ValueError('The baseline must be one of the compared runs')
     data = {r['id']: values(r) for r in runs}
-    chosen = [c for c in COLUMNS if (columns is None or c[0] in columns) and any(data[r][c[0]] is not None for r in data)]
+    chosen = [c for c in COLUMNS if (columns is None or c[0] in columns) and any(data[r].get(c[0]) is not None for r in data)]
     base = data[baseline]
     rows = []
     geometry = {}
@@ -106,8 +134,7 @@ def compare(run_ids, baseline=None, columns=None):
                                 'validation': run['result'].get('validation_status', 'experimental_validation_pending')},
                      'values': {key: data[run['id']].get(key) for key, *_ in chosen}, 'deltas': deltas})
     warnings = []
-    references = {json.dumps([r['spec']['references'].get(k) for k in ('area', 'length', 'drag_axis', 'lift_axis')]) for r in runs}
-    if len(references) > 1:
+    if any(not same_references(runs[0]['spec'], run['spec']) for run in runs[1:]):
         warnings.append({'code': 'references', 'detail': 'Reference area, length or axes differ; coefficients are normalised differently.'})
     if len(set(geometry.values())) > 1:
         warnings.append({'code': 'fidelity', 'detail': 'Some runs use a wrapped geometry approximation and others the imported CAD.'})

@@ -20,7 +20,7 @@ ARRAYS = {
     'wall_shear_mag': {'unit': 'Pa', 'label': 'Wall shear stress', 'colormap': 'rainbow'},
     'Cf': {'unit': '1', 'label': 'Skin-friction coefficient', 'colormap': 'rainbow', 'default_range': [0, 0.01]},
     'yPlus': {'unit': '1', 'label': 'y+', 'colormap': 'rainbow'},
-    'sensitivity': {'unit': 'N/m', 'label': 'Design advice (inward − / outward +)', 'colormap': 'advice', 'diverging': True},
+    'sensitivity': {'unit': 'N/m³', 'label': 'Design advice (inward − / outward +)', 'colormap': 'advice', 'diverging': True},
     'elevation_m': {'unit': 'm', 'label': 'Free-surface elevation', 'colormap': 'cool_to_warm', 'diverging': True},
     'alpha_water': {'unit': '1', 'label': 'Water fraction', 'colormap': 'cool_to_warm', 'default_range': [0, 1]},
     'U_mag': {'unit': 'm/s', 'label': 'Velocity magnitude', 'colormap': 'rainbow'},
@@ -42,14 +42,14 @@ DEFINITIONS = {
     'Cpt': '(p + ½ρ|U|² - p_ref) / q_inf; 1 in the undisturbed freestream, 0 where all dynamic pressure is lost',
     'Cf': '|τ_w| / q_inf',
     'U_near_mag': '|U| in the fluid just off the surface: the mean of samples 1.5, 2 and 2.5% of the reference length out along the outward normal of each surface point (the wall itself has zero velocity)',
-    'wall_shear_pa': 'Stress of the fluid on the wall, aligned with the near-wall flow (−ρ × OpenFOAM wallShearStress)',
+    'wall_shear_pa': 'Stress of the fluid on the wall in Pa, aligned with the near-wall flow: −ρ × OpenFOAM wallShearStress for the incompressible solvers, which write it per unit density, and −wallShearStress for the compressible ones, which write Pa',
     'pressure_pa': 'ρ × OpenFOAM kinematic pressure, gauge',
     'normals': 'Surface normals point out of the body into the fluid',
     'Ma': '|U| / √(γ R T), the local Mach number (compressible runs)',
     'p0_ratio': 'Isentropic total pressure p (1 + (γ-1)/2 Ma²)^(γ/(γ-1)) over its free-stream value; below 1 where shocks and viscosity lost total pressure (compressible runs)',
     'density_gradient': 'Numerical schlieren: |∇ρ| × reference length / free-stream density (compressible runs)',
     'compressible_pressure': 'Compressible runs solve absolute pressure; pressure_pa is p − p_inf and Cp = (p − p_inf) / q_inf with q_inf = ½ ρ_inf U_inf²',
-    'sensitivity': 'Adjoint dJ/dn, N/m of inward normal displacement. Negative (blue): move inward to reduce the objective. Positive (red): move outward. A 1 mm estimate is the value times 0.001. Linear adjoint prediction, not a measurement.',
+    'sensitivity': 'Adjoint shape sensitivity: change of the objective force per metre of inward normal displacement and per square metre of surface (N/m³). Negative (blue): move inward to reduce the objective. Positive (red): move outward. For a region moved by 1 mm, sum value × face area × 0.001. Linear adjoint prediction, not a measurement.',
 }
 
 
@@ -73,8 +73,11 @@ def object_patches(spec, meta):
 
 
 def part_table(meta, patches):
+    """Parts with surfaces in the results. `index` is the CAD leaf position (as in the `part_<n>`
+    load groups); surfaces outside every part follow after the last leaf, so indices are unique."""
     parts = leaf_parts(meta)
     table, patch_parts = [], {}
+    following = len(parts)
     if parts:
         for index, part in enumerate(parts):
             members = [p for p in part['patches'] if p in patches]
@@ -84,8 +87,9 @@ def part_table(meta, patches):
                     patch_parts[p] = index
     for patch in patches:
         if patch not in patch_parts:
-            patch_parts[patch] = len(table)
-            table.append({'index': len(table), 'id': patch, 'name': patch, 'patches': [patch]})
+            patch_parts[patch] = following
+            table.append({'index': following, 'id': patch, 'name': patch, 'patches': [patch]})
+            following += 1
     return table, patch_parts
 
 
@@ -116,6 +120,8 @@ def plan(spec, meta):
             'reference_area': spec.references.area, 'drag_axis': drag.tolist(), 'lift_axis': lift.tolist(), 'side_axis': side.tolist(),
             'object_patches': patches, 'patch_parts': patch_parts, 'parts': table,
             'model_bounds': meta['bounds'], 'domain_bounds': [list(spec.domain.minimum), list(spec.domain.maximum)],
+            # OpenFOAM's force objective is a coefficient; this turns its sensitivity into newtons.
+            'sensitivity_scale': 0.5*spec.fluid.density*spec.flow.speed**2*spec.references.area,
             'outputs': spec.outputs.model_dump(mode='json'), 'noise_levels_db': [60, 70, 80],
             'budget_bytes': int(float(os.environ.get('GUSTSIM_PACKAGE_BUDGET_MB', '400'))*1024*1024),
             'free_surface': spec.free_surface.model_dump(mode='json') if spec.free_surface else None,
