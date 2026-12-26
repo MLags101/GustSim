@@ -349,3 +349,15 @@ def test_unfinished_pdf_report_is_never_served(tmp_path, monkeypatch):
     monkeypatch.setattr(report, 'page', lambda pdf, *_: (seen.append((tmp_path/'report.pdf').exists()), pdf.savefig(report.plt.figure())))
     report.build(tmp_path/'report.pdf')
     assert seen and not any(seen) and (tmp_path/'report.pdf').stat().st_size > 0 and not list(tmp_path.glob('*.partial'))
+
+
+def test_a_run_whose_files_are_gone_says_so(solved):
+    _, _, run, case = solved
+    aside = case.with_name(case.name + '-aside')
+    case.rename(aside)
+    try:
+        with TestClient(app) as client:
+            answer = client.get(f"/api/runs/{run['id']}/results/manifest")
+        assert answer.status_code == 404 and 'no longer in the data volume' in answer.json()['detail']
+    finally:
+        aside.rename(case)

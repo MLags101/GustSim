@@ -480,6 +480,19 @@ Measured on the vehicle mesh with 8 processes, one run at a time.
 
 All of these solved and passed the script's checks: early stop with the function-object probe, parallel meshing, moving ground, two MRF zones, radiator, openings, actuator disks, transient flow, transonic air, the compressible rotor, design advice stopped by the user, shape morphing, and one video of each kind. Four open-surface cases behaved as intended: a bridged hole, a leak that stops the run before the solve, flow allowed inside, and a thin sheet.
 
+### Final code, built images
+
+| Check | Result |
+|---|---|
+| pytest, TypeScript, ESLint, Vitest | 449 backend tests passed; the others clean |
+| Playwright on the built app, scratch data | 7 of 7, including the offline shared report |
+| `verify_compose.py`, `verify_guided.py`, `verify_pipeline.py --transient` on a separate Compose stack | Passed. The pipeline script asked for a sample that no longer exists; it now makes its own sphere |
+| `smoke_linux.py --v2 --compressible supersonic --fo-probe` | Passed |
+| A restored copy of the data volume opened with this version | Schema 6 to 8 with its backup, integrity check ok, all listed simulations open |
+
+- The transient check averaged 2.5 shedding periods and was marked for review, as it should be: five are needed.
+- The data volume lists 281 runs but its `runs` folder has been empty since 2026-11-17, when the stack was not running. Pages of those runs now say that the files are gone. `release/volume-backups/gustsim-data-pre-upgrade-2026-10-09.tar.gz` still holds 93 of them.
+
 ### Not done
 
 - The free-surface, sliding-mesh and adaptive-refinement paths were not run again.

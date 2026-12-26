@@ -1,6 +1,6 @@
 """Exercise the v2 simulations pipeline of a running Compose stack through HTTP.
 
-Sample sphere -> guided preset -> validate -> launch -> mesh -> review -> solve (force-convergence
+Generated sphere -> guided preset -> validate -> launch -> mesh -> review -> solve (force-convergence
 monitor) -> results package -> PDF report -> results documents. Creates one small labelled
 simulation in the normal workspace and keeps it. Uses only the Python standard library.
 
@@ -36,7 +36,7 @@ existing = argv[2] if len(argv) > 2 else None
 
 
 def launch():
-    geometry = request('/api/samples/sphere', {})
+    geometry = request('/api/geometry/primitive', {'shape': 'sphere', 'name': 'pipeline_sphere', 'radius': .1, 'role': 'solid'})
     patches = [p['name'] for p in geometry['patches']]
     preview = request('/api/presets/preview', {'geometry_id': geometry['id'], 'kind': 'aerodynamics', 'speed': 20, 'patches': patches})
     spec = preview['spec']

@@ -611,9 +611,12 @@ RESULT_DOCUMENTS={'manifest':'results/package/manifest.json','forces':'results/f
 
 @app.get('/api/runs/{identifier}/results/{document}')
 def result_document(identifier:str,document:str):
-    db.run(identifier)
+    run=db.run(identifier)
     if document not in RESULT_DOCUMENTS:raise HTTPException(404,'Unknown results document')
-    path=config.DATA/'runs'/identifier/RESULT_DOCUMENTS[document]
+    folder=config.DATA/'runs'/identifier
+    if run['status']=='completed' and not folder.is_dir():
+        raise HTTPException(404,'The files of this run are no longer in the data volume. Its settings and main values are kept. Restore a backup to see the flow again, or use Duplicate & edit to run it again.')
+    path=folder/RESULT_DOCUMENTS[document]
     if not path.is_file():raise HTTPException(404,f'The {document} document is not available for this run yet')
     return JSONResponse(json.loads(path.read_text(encoding='utf-8')))
 
