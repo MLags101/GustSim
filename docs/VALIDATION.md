@@ -47,7 +47,7 @@ Interactive browser QA completed conservative preparation of a sphere, guided ex
 | Multi-zone Couette | Each MRF zone's profile within 2% | Not executed |
 | Porous duct | Δp within 2% of the two-point curve | Not executed |
 | Fackrell wheel / DrivAer ground | Wheel and moving-ground loads against cited data | Not executed |
-| Adjoint FD / morph verification | Sensitivity sign and magnitude; morphed-shape check run | Not executed (capability compiled; smoke not run) |
+| Adjoint FD / morph verification | Sensitivity sign and magnitude; morphed-shape check run | Not executed. The adjoint and morph smokes now run to the end (2026-12-25); that shows execution, not a correct sensitivity |
 | Cylinder Re 100 / square cylinder | Strouhal and Cd | Not executed (transient implemented; `scripts/benchmark_cylinder_re100.py` defines the Re 100 case, first attempt interrupted) |
 | Hydrostatic box / DTC resistance | Free-surface pressure and resistance | Not executed (interFoam path compiled; smoke not run) |
 | Browser regression automation | Import → prepare → configure → mesh → solve → inspect → export, interruption and reload paths | Playwright journey against a local API with the worker offline (see below); real-stack run pending |
@@ -119,7 +119,7 @@ component patches on a 2.12 mm grid, and passes `validate` with no errors
 (`geometry_ready: true`). Import took 54 s and wrapping 23 s on the Windows development
 host.
 
-**This is a geometry result only.** The vehicle has not been meshed or solved here: that
+**This is a geometry result only.** The vehicle had not been meshed or solved at this point (it was on 2026-12-25, see the last section): that
 needs the Linux worker with OpenFOAM, which was not run for this change. Treat "passes
 validation" as "no longer blocked before meshing", not as a completed CFD case.
 
@@ -444,3 +444,45 @@ This is an unconverged, coarse execution check with a thick (0.15 D) uniform dis
 | `smoke_linux.py --user-stop adjoint` | The stop was requested during the adjoint, but this coarse adjoint ran for 1.6 s, shorter than the 2 s heartbeat, so it finished normally. The stop path of the adjoint is covered only by `tests/test_user_stop.py` (fake solver), not by a real run. |
 
 The stop takes effect at the next heartbeat, within about 2 s. On a fast mesh the solver can run some iterations more in that time (168 rather than 20 above).
+
+## Real CAD, faster solves and AirShaper parity (2026-12-25)
+
+These are execution, geometry and timing checks. No gate was run, no gate tolerance was changed, and experimental validation stays pending everywhere.
+
+### Two real assemblies, upload to report
+
+Both ran on the Compose stack with a data volume of their own, at Basic accuracy, 20 m/s, 8 processes and early stopping on.
+
+| | `VehicleAssem.STEP` | A second assembly (`Assem.STEP`) |
+|---|---|---|
+| Upload to report | 756 s | 936 s, with other work running |
+| Import | 18 s, ready without a repair | 141 s, then 14 s for Fix automatically (one part rebuilt) |
+| Mesh | 171 s, 821,689 cells | 190 s, 786,745 cells |
+| Solve | 435 s | 414 s |
+| Cd | 1.095 | 0.851 |
+| Numerical quality | Review required | Review required |
+
+**What the vehicle result does not show.** Propellers and other thin parts are partly missing from the mesh at Basic accuracy, four parts are not reached by the flow, and about one near-wall layer of two was achieved. The results page, insights and PDF now say so. Do not use these coefficients as reference values.
+
+### Speed
+
+Measured on the vehicle mesh with 8 processes, one run at a time.
+
+| Change | Before | After |
+|---|---|---|
+| Solve (cached velocity gradients, fewer field evaluations, no unread exports) | 4.79 s per iteration | 0.82 s per iteration |
+| Results package (all slices of an axis sampled in one pass) | 73–95 s | 29–30 s |
+
+- Loads changed by about 0.1 %, the same as between two runs of the old settings.
+- Slices have the same points and cells. About 0.02–0.05 % of the sampled values differ noticeably. The old method differs from itself just as often, because neighbouring polyhedral cells can both claim a point.
+
+### Linux smoke runs on the pinned v2606 image
+
+All of these solved and passed the script's checks: early stop with the function-object probe, parallel meshing, moving ground, two MRF zones, radiator, openings, actuator disks, transient flow, transonic air, the compressible rotor, design advice stopped by the user, shape morphing, and one video of each kind. Four open-surface cases behaved as intended: a bridged hole, a leak that stops the run before the solve, flow allowed inside, and a thin sheet.
+
+### Not done
+
+- The free-surface, sliding-mesh and adaptive-refinement paths were not run again.
+- `early_stop_consistency` was not repeated. The convergence rule and the solver settings it judges did not change; cached gradients give the same loads within run-to-run scatter.
+- No trim study has run on the worker.
+- AirShaper's setup screens need a login and were not seen. The setup order follows its public pages and videos.

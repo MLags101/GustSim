@@ -1,0 +1,2 @@
+export const FIELD_NAMES: Record<string, string> = { Cp: 'Pressure (Cp)', pressure_pa: 'Pressure', Cf: 'Friction (Cf)', wall_shear_mag: 'Wall shear', U_near_mag: 'Near-wall velocity', yPlus: 'y+', U_mag: 'Velocity', Cpt: 'Total pressure (Cpt)', sensitivity: 'Design advice', elevation_m: 'Elevation', alpha_water: 'Water fraction',
+  Ma: 'Mach number', T: 'Temperature', rho: 'Density', p0_ratio: 'Total pressure (p0/p0∞)', density_gradient: 'Schlieren' };

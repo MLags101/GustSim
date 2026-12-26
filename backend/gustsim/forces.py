@@ -134,8 +134,9 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                 'viscous_n': project(mean['viscous'], axes_set), 'porous_n': project(mean['porous'], axes_set),
                 'moment_nm': project(mean['moment'], moment_axes), 'std_n': project(std['total'], axes_set)}
 
-    wind_block = block(wind, {'roll': wind['drag'], 'pitch': wind['side'], 'yaw': wind['lift']})
-    object_block = block(obj, {'roll': obj['x'], 'pitch': obj['y'], 'yaw': obj['z']})
+    wind_moments = {'roll': wind['drag'], 'pitch': wind['side'], 'yaw': wind['lift']}
+    object_moments = {'roll': obj['x'], 'pitch': obj['y'], 'yaw': obj['z']}
+    wind_block, object_block = block(wind, wind_moments), block(obj, object_moments)
     drag, lift, side_force = (wind_block['force_n'][k] for k in ('drag', 'lift', 'side'))
     coefficients = {k: None for k in ('cd', 'cl', 'cs', 'cda_m2', 'cla_m2', 'l_over_d', 'cd_pressure', 'cd_viscous', 'cm_pitch',
                                       'cl_front', 'cl_rear')}
@@ -201,6 +202,8 @@ def breakdown(case, spec, meta=None, frontal_area=None):
                  'wind': {'drag_n': w['drag'], 'lift_n': w['lift'], 'side_n': w['side'],
                           'pressure_drag_n': float(group_mean['pressure']@wind['drag']), 'viscous_drag_n': float(group_mean['viscous']@wind['drag'])},
                  'object': project(group_mean['total'], obj),
+                 # About the reference origin, like the totals, so the parts add up.
+                 'moment_nm': {'wind': project(group_mean['moment'], wind_moments), 'object': project(group_mean['moment'], object_moments)},
                  'cd_contribution': w['drag']/(q*area) if q > 0 and confirmed else None,
                  'share_of_drag': w['drag']/wall_drag if abs(wall_drag) > 1e-12 else None}
         total_drag += w['drag']

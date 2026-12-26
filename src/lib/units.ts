@@ -24,6 +24,16 @@ export const PRESETS: Record<string, UnitSystem> = {
   Imperial: { ...SI, speed: 'mph', length: 'in', area: 'ft²', force: 'lbf', moment: 'lbf·ft', power: 'hp', pressure: 'psi', flow: 'CFM' },
 };
 
+/** The quantity behind a unit the API writes, for values that carry their own unit. */
+const QUANTITY_OF: Record<string, Quantity> = { 'm/s': 'speed', m: 'length', 'm²': 'area', N: 'force', 'N·m': 'moment', W: 'power', Pa: 'pressure', 'm³/s': 'flow', 'kg/s': 'mass_flow', RPM: 'rotation' };
+/** How a value stored in this SI unit is shown: in the user's unit, or as it is when there is no
+ *  choice for it (K, dB, y+). A plain number has no label. */
+export function displayUnit(si: string | null | undefined, units: UnitSystem): Unit {
+  const quantity = si ? QUANTITY_OF[si] : undefined;
+  if (quantity) return UNITS[quantity][units[quantity]] ?? { label: si!, factor: 1 };
+  return { label: si && si !== '1' ? si : '', factor: 1 };
+}
+
 export function toDisplay(quantity: Quantity, si: number, unit: string) {
   return si * (UNITS[quantity][unit]?.factor ?? 1);
 }
@@ -41,6 +51,12 @@ export function significant(value: number | null | undefined, digits = 4) {
  *  grouping in every locale. `significant` is for display only. */
 export function editable(value: number, digits = 4) {
   return Number.isFinite(value) ? String(Number(value.toPrecision(digits))) : '';
+}
+/** Gaps and cells are small beside a model: metres become millimetres, feet inches. */
+export const formatFine = (si: number, unit: string, digits = 3) => formatQuantity('length', si, unit === 'm' ? 'mm' : unit === 'ft' ? 'in' : unit, digits);
+/** Several lengths with one unit: 4.5 × 1.8 × 1.2 m. */
+export function formatSize(si: number[], unit: string, digits = 3) {
+  return `${si.map((v) => significant(toDisplay('length', v, unit), digits)).join(' × ')} ${UNITS.length[unit]?.label ?? unit}`;
 }
 export function formatQuantity(quantity: Quantity, si: number | null | undefined, unit: string, digits = 4) {
   if (si === null || si === undefined || !Number.isFinite(si)) return '—';

@@ -3,8 +3,10 @@ import { ArrowLeftRight, Crosshair, RotateCcw, RotateCw, Wand2 } from 'lucide-re
 import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
 import { useLatest } from '../../lib/latest';
-import { significant } from '../../lib/units';
+import { formatQuantity, significant } from '../../lib/units';
+import { usePreferences } from '../../state/preferences';
 import { Field, QuantityField, Segmented, Spinner, VectorField } from '../../ui';
+import { GizmoButton } from './GizmoControls';
 import type { Intent, SetupState } from './useSetup';
 
 export interface RotorDetection {
@@ -45,6 +47,7 @@ export function applyDetection(now: Pick<Intent, 'axis' | 'rpm' | 'axis_mode'>, 
 /** The main rotor: pick the part, GustSim finds the axis; speed as RPM plus a spin direction. */
 export function RotorCard({ s }: { s: SetupState }) {
   const intent = s.intent!;
+  const length = usePreferences((u) => u.units.length);
   const geometry = s.geometry.data!;
   const [detection, setDetection] = useState<RotorDetection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -87,7 +90,8 @@ export function RotorCard({ s }: { s: SetupState }) {
         <span className="font-semibold">Spin axis {name.replace('+', '±').replace('−', '±')}</span>
         {busy ? <Spinner label="Detecting" /> : detection && !manual && <span className="chip">detected · {Math.round(detection.confidence*100)}% confidence</span>}
         {manual && <span className="chip">set manually</span>}
-        <span className="ml-auto flex gap-1">
+        <span className="ml-auto flex flex-wrap gap-1">
+          {intent.patches.length > 0 && <GizmoButton s={s} id="rotor" name="the rotor axis" />}
           <button className="btn-ghost btn-sm" onClick={() => s.setIntent({ axis: intent.axis.map((v) => -v) as Vec3, rpm: -intent.rpm, axis_mode: 'manual' })}
             title="Reverse the axis direction; the spin stays the same physical direction"><ArrowLeftRight size={13} />Flip axis</button>
           <button className="btn-ghost btn-sm" disabled={busy || !intent.patches.length} onClick={() => detect(true)}><Wand2 size={13} />Detect again</button>
@@ -95,8 +99,8 @@ export function RotorCard({ s }: { s: SetupState }) {
       </div>
       {error ? <p className="mt-1 text-sm text-danger">{error}</p>
         : !intent.patches.length ? <p className="hint mt-1">Tick the propeller or fan under Model (or click it in the 3D view); the spin axis and centre are found from its shape.</p>
-        : detection && <p className="hint mt-1">{detection.blades ? `${detection.blades} blades · ` : ''}blade radius {significant(detection.blade_radius, 3)} m · centre
-          ({intent.origin.map((v) => significant(v, 3)).join(', ')}) m. {detection.reasons.join('; ')}.</p>}
+        : detection && <p className="hint mt-1">{detection.blades ? `${detection.blades} blades · ` : ''}blade radius {formatQuantity('length', detection.blade_radius, length, 3)} · centre at
+          {' '}{intent.origin.map((v) => formatQuantity('length', v, length, 3)).join(', ')}. {detection.reasons.join('; ')}.</p>}
       {intent.patches.length > 0 && <p className="mt-1.5 text-sm text-ink-2">{known
         ? <>With this spin the blades push air toward <b>{pushed}</b>; thrust is reported toward <b>{thrust}</b>.</>
         : <>Thrust is reported toward <b>{thrust}</b> (air pushed toward {pushed}). If the blade twist could not be read, flip the axis when thrust comes out negative.</>}</p>}
@@ -112,7 +116,7 @@ export function RotorCard({ s }: { s: SetupState }) {
     <details open={manual}><summary className="cursor-pointer text-sm font-semibold text-ink-2">Set the axis manually</summary>
       <div className="mt-3 grid gap-3">
         <VectorField label="Rotation axis" value={intent.axis} onChange={(axis) => s.setIntent({ axis, axis_mode: 'manual' })} />
-        <VectorField label="Rotation centre · m" value={intent.origin} onChange={(origin) => s.setIntent({ origin, axis_mode: 'manual' })} />
+        <VectorField length label="Rotation centre" value={intent.origin} onChange={(origin) => s.setIntent({ origin, axis_mode: 'manual' })} />
         <div className="flex flex-wrap items-center gap-2">
           <button className={s.placing === 'rotor_origin' ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'} onClick={() => s.setPlacing(s.placing === 'rotor_origin' ? null : 'rotor_origin')}>
             <Crosshair size={14} />{s.placing === 'rotor_origin' ? 'Click the hub in the 3D view…' : 'Place the centre in 3D'}</button>

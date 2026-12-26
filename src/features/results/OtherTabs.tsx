@@ -57,7 +57,7 @@ export function ElementsTab({ run, data }: { run: Run; data: any }) {
         <Metric label="Mean velocity through" value={formatQuantity('speed', zone.mean_velocity_m_s ?? null, units.speed)} />
         <Metric label="Volume flow" value={formatQuantity('flow', zone.volume_flow_m3_s ?? null, units.flow)} />
       </div>
-      <p className="hint mt-2">Fitted d = {significant(zone.coefficients?.d, 3)} 1/m², f = {significant(zone.coefficients?.f, 3)} 1/m over {significant(zone.effective_thickness_m, 3)} m{zone.cell_layers != null ? ` (${zone.cell_layers} cell layers)` : ''}.</p>
+      <p className="hint mt-2">Fitted d = {significant(zone.coefficients?.d, 3)} 1/m², f = {significant(zone.coefficients?.f, 3)} 1/m over {formatQuantity('length', zone.effective_thickness_m, units.length, 3)}{zone.cell_layers != null ? ` (${zone.cell_layers} cell layers)` : ''}.</p>
       {zone.resolution && <div className="mt-2"><Notice tone="warn">{zone.resolution}.</Notice></div>}
     </Card>)}
     {openings.length > 0 && <Card title="Inlets, outlets and boundaries">
@@ -70,7 +70,7 @@ export function ElementsTab({ run, data }: { run: Run; data: any }) {
     {metrics.pressure_drop_pa != null && <Card title="Internal flow"><div className="grid gap-3 sm:grid-cols-4">
       <Metric label="Static pressure drop" value={formatQuantity('pressure', metrics.pressure_drop_pa, units.pressure)} />
       <Metric label="Total-pressure loss" value={formatQuantity('pressure', metrics.total_pressure_loss_pa, units.pressure)} />
-      <Metric label="Head loss" value={significant(metrics.head_loss_m, 4)} unit="m" />
+      <Metric label="Head loss" value={formatQuantity('length', metrics.head_loss_m, units.length)} />
       <Metric label="Outlet mass flow" value={formatQuantity('mass_flow', metrics.outlet_mass_flow_kgs, units.mass_flow)} />
     </div></Card>}
   </div>;
@@ -121,6 +121,7 @@ export function DownloadsTab({ run, manifest }: { run: Run; manifest: Manifest |
 }
 
 export function InfoTab({ simulation, run }: { simulation: Simulation; run: Run }) {
+  const units = usePreferences((s) => s.units);
   const spec = run.spec;
   const result = run.result || {};
   return <div className="grid gap-4 xl:grid-cols-2">
@@ -130,7 +131,7 @@ export function InfoTab({ simulation, run }: { simulation: Simulation; run: Run 
     </Card>
     <Card title="Setup">
       <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">{[
-        ['Model', simulation.geometry.filename], ['Case', simulation.setup_summary.use_case], ['Fluid', spec.fluid?.name], ['Speed', `${spec.flow?.speed} m/s`],
+        ['Model', simulation.geometry.filename], ['Case', simulation.setup_summary.use_case], ['Fluid', spec.fluid?.name], ['Speed', formatQuantity('speed', spec.flow?.speed, units.speed)],
         ['Turbulence', spec.flow?.turbulence], ['Accuracy tier', spec.mesh?.tier], ['Cells', result.cell_count?.toLocaleString?.() ?? '—'], ['Processes', spec.solver?.processes],
         ['Termination', result.termination ?? '—'], ['Run', run.id.slice(0, 12)], ['Configuration', (run.configuration_id || '').slice(0, 12)], ['Attempts', simulation.stages.length],
       ].map(([k, v]) => <div key={String(k)} className="flex justify-between gap-2 border-b border-line py-1"><dt className="text-muted">{k}</dt><dd className="font-medium">{String(v ?? '—')}</dd></div>)}</dl>

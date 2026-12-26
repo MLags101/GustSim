@@ -551,6 +551,40 @@ class ViewSpec(Model):
         if sum(x*x for x in v) < 1e-12: raise ValueError('Normal must be nonzero')
         return v
 
+class Camera(Model):
+    position: Vec3
+    focal_point: Vec3
+    view_up: Vec3
+
+    @model_validator(mode='after')
+    def usable(self):
+        view = [a - b for a, b in zip(self.focal_point, self.position)]
+        up = self.view_up
+        cross = (view[1]*up[2] - view[2]*up[1], view[2]*up[0] - view[0]*up[2], view[0]*up[1] - view[1]*up[0])
+        if sum(x*x for x in cross) <= 1e-12*sum(x*x for x in view)*sum(x*x for x in up):
+            raise ValueError('The camera needs a viewing direction and an up direction that differ')
+        return self
+
+
+class VideoRequest(Model):
+    """An MP4 of a packaged result. `layer` is a layer id of the results manifest; an orbit also
+    takes 'streamlines' for all horizontal streamlines."""
+    kind: Literal['slice_sweep', 'orbit', 'animation']
+    layer: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_.-]{1,60}$')
+    axis: Literal['x', 'y', 'z'] = 'x'
+    field: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_]{1,40}$')
+    range: tuple[float, float] | None = None
+    seconds: float = Field(default=8, ge=4, le=20)
+    camera: Camera | None = None
+    size: Literal['720p', '1080p'] = '720p'
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.range is not None and not self.range[1] > self.range[0]:
+            raise ValueError('The colour range needs a maximum above its minimum')
+        return self
+
+
 class PresetRequest(Model):
     geometry_id: str = Field(pattern=r'^[a-f0-9]{32}$')
     kind: Literal['pipe', 'aerodynamics', 'propeller']

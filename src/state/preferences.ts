@@ -9,6 +9,9 @@ interface Preferences {
   units: UnitSystem;
   tourCompleted: boolean;
   viewMode: 'table' | 'cards';
+  /** Names next to the icons of the results sections (wide screens). */
+  sectionNames: boolean;
+  setSectionNames: (on: boolean) => void;
   setTheme: (theme: Theme) => void;
   setUnit: (quantity: Quantity, unit: string) => void;
   setUnitPreset: (preset: keyof typeof PRESETS) => void;
@@ -33,6 +36,8 @@ export const usePreferences = create<Preferences>()(persist((set) => ({
   units: SI,
   tourCompleted: false,
   viewMode: 'table',
+  sectionNames: true,
+  setSectionNames: (sectionNames) => set({ sectionNames }),
   setTheme: (theme) => set({ theme }),
   setUnit: (quantity, unit) => set((state) => ({ units: { ...state.units, [quantity]: unit } })),
   setUnitPreset: (preset) => set({ units: PRESETS[preset] }),

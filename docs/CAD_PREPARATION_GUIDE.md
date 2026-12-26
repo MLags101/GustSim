@@ -1,35 +1,54 @@
 # CAD Preparation Guide for CFD
 
-This guide explains how to prepare 3D CAD models before importing them into **GustSim** for Computational Fluid Dynamics (CFD). Following these guidelines ensures smooth surface meshing with OpenFOAM `snappyHexMesh` and prevents nonmanifold errors, meshing failures, and unphysical flow predictions.
+You can import a real assembly as it is: GustSim cleans it, and **Fix automatically** repairs most of what is left. Preparing the model in CAD still gives the best result, because only you know which details matter. This guide covers both: what GustSim does with a messy model, and what to fix in CAD when you can.
 
 ---
 
-## 1. Quick Pre-Import Checklist
+## 1. Import a model as it is
 
-Before exporting your model from your CAD system, verify:
+1. **Drop the file on the dashboard.** Up to 1 GB by default (`GUSTSIM_MAX_UPLOAD_MB`). The import runs in the background; you can leave the page or cancel it.
+2. **Check the dimensions.** STEP and IGES carry their units. For STL, OBJ and PLY, choose the unit. glTF/GLB is in metres with Y up and is turned to Z up.
+3. **Read the notes.** A component that cannot be read is named and left out; the rest is imported. Above 2 million triangles, STEP and IGES parts are meshed more coarsely and labelled *simplified*.
+4. **Select Fix automatically if the model is not closed.** It works in this order and stops as soon as the surface is closed:
 
-- [ ] **Solid Bodies, Not Surfaces**: Every part must be an enclosed 3D solid volume (no zero-thickness sheet bodies).
-- [ ] **Single Assembly STEP**: Export the entire simulation setup (including moving rotors and stationary ducts) in **one STEP file** (`.step` or `.stp`, AP214 or AP242).
-- [ ] **Watertight & Manifold**: No open edges, no T-junctions, and no edges shared by more than two faces.
-- [ ] **Boolean Combine Touching Solids**: Stationary components that touch or weld together must be Boolean-unioned (`Combine` / `Join`) into single unified bodies.
-- [ ] **Clearance Around Rotors**: Maintain a clean gap (at least 2–5 mm or 1% diameter) between spinning rotor blades and stationary casings so the virtual MRF cylinder does not intersect stationary walls.
-- [ ] **Defeatured**: Cosmetic fillets (< 1–2 mm), screw threads, bolt heads, logos, and tiny clearance gaps (< 0.5 mm) should be removed or suppressed.
-- [ ] **Aligned with Coordinate System**: Position the model with standard Cartesian directions (+X downstream / travel direction, +Z vertical/lift, rotation axis along X, Y, or Z).
-
----
-
-## 2. Supported Formats: STEP vs. STL
-
-| Feature | STEP (`.step`, `.stp`) | STL (`.stl`) |
+| Step | What it does | Effect on your CAD |
 |---|---|---|
-| **Recommendation** | **Preferred (Recommended)** | Fallback only |
-| **Assembly Structure** | Preserves named component hierarchy and instance transforms | Flattened into a single mesh or requires manual patch grouping |
-| **Surface Precision** | True analytic B-Rep curves and NURBS surfaces | Faceted planar triangles; faceted curves |
-| **Patch Separation** | Automatically splits CAD faces into selectable patches | Requires angle-based edge splitting |
-| **Units** | Embedded in file header (automatically converted to metres) | Unitless (must declare mm, cm, in, or m on import) |
+| Clean | Removes degenerate and duplicate triangles | None you can measure |
+| Sew | Joins edges separated by hairline gaps | Within the sewing tolerance |
+| Cap | Closes flat openings with a flat face | Adds the cap, changes nothing else |
+| Rebuild a part | Wraps only the parts that are still open | Those parts become an approximation, labelled *wrapped* |
+| Rebuild everything | Wraps the whole model | Last resort, labelled *wrapped* |
 
-> [!TIP]
-> When exporting STEP files from your CAD system, select **STEP AP214** or **STEP AP242**. These versions preserve assembly part names, colors, and hierarchical instances.
+A wrap follows the CAD surface where it can, but detail finer than its grid is lost.
+
+### Openings you want to keep
+Large openings can also be meshed as they are, for example a tube that air flows through. An opening larger than a surface cell blocks the launch until you choose, in **Model**:
+- **Mesh the surface as it is**: for gaps smaller than a cell, which the mesh closes, and for thin sheets. After meshing, GustSim checks for flow inside the body and stops before the solve if it leaked.
+- **Allow flow inside open parts**: for ducts and engine bays. The inside becomes part of the flow.
+
+The result, report and exports are then labelled *open surface*.
+
+### What the mesh check tells you
+- **Parts the flow does not reach** (inside other parts) carry no load. Leave them out for a simpler model.
+- **Parts thinner than the cells** are partly missing from the mesh, so their loads are not reliable. Propeller blades and carbon arms often vanish at Basic. Choose a finer accuracy or refine those surfaces.
+
+---
+
+## 2. Before you export, when you can
+
+- [ ] **Solid bodies** rather than surfaces.
+- [ ] **One STEP file** (AP214 or AP242) with descriptive component names. If instances only have automatic names (`NAUO12`), GustSim uses the product name.
+- [ ] **Touching stationary parts combined** into one body. This is optional: a closed model whose parts touch can be meshed and gets a review note.
+- [ ] **Clearance around rotors:** 2–5 mm or 1 % of the diameter, so the rotating zone does not cut stationary walls.
+- [ ] **Small details removed:** screw threads, bolt heads, logos, fillets under 1–2 mm.
+- [ ] **Aligned with the axes:** +Z up. You can also rotate the model in Setup.
+
+| | STEP, IGES | STL, OBJ, PLY, glTF |
+|---|---|---|
+| **Recommendation** | Preferred | When there is no STEP |
+| **Parts** | Component names and positions are kept | Named meshes in OBJ and glTF, otherwise split by connectivity and angle |
+| **Surfaces** | Exact; GustSim chooses how finely to mesh them | As exported; curves stay faceted |
+| **Surface selection** | One surface per component; show a component's separate faces for inlets and outlets | From groups or edge angles |
 
 ---
 

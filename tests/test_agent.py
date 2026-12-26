@@ -219,6 +219,8 @@ def test_agent_builds_a_case_and_refuses_to_mesh_without_a_worker_or_review():
         assert described["geometry_ready"] is True
         prepared = tool.call("gustsim_prepare_geometry", {"geometry_id": created["id"], "mode": "cleanup"})
         assert prepared["ok"] and prepared["id"] != created["id"]
+        fixed = tool.call("gustsim_prepare_geometry", {"geometry_id": created["id"], "mode": "auto"})
+        assert fixed["ok"] and fixed["diagnostics"]["closed"] and fixed["geometry_fidelity"] == "imported" and fixed["auto_fix"]
         missing = tool.call("gustsim_preset", {"geometry_id": created["id"], "kind": "pipe"})
         assert missing["ok"] is False
         thick = deepcopy(spec)

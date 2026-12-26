@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PARAMETERS, defaultSpeeds, parseValues } from './BatchDialog';
+import { axisNumber } from './BatchPage';
 
 describe('batch values', () => {
   afterEach(() => { vi.restoreAllMocks(); });
   it('parses display units into SI and drops duplicates', () => {
     expect(parseValues('36, 72;72  108', 'speed', 'km/h')).toEqual([10, 20, 30]);
     expect(parseValues('0 2.5 5', undefined, undefined)).toEqual([0, 2.5, 5]);
+  });
+  it('gives charts plain numbers, also above a thousand', () => {
+    const speed = PARAMETERS.find((p) => p.quantity === 'speed')!.path;
+    expect(axisNumber(speed, 340, { speed: 'km/h' })).toBeCloseTo(1224);
+    expect(axisNumber(PARAMETERS.find((p) => !p.quantity)!.path, 5, {})).toBe(5);
   });
   it('starts from speeds it can read back in any locale', () => {
     // Digit grouping and decimal commas would split one speed into two.

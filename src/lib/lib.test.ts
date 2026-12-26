@@ -5,7 +5,7 @@ import { configurationKey } from './configurationKey';
 import { rotation, transformMatrix, apply, transformBounds } from './euler';
 import { contrast, TEXT_PAIRS } from './contrast';
 import { evidence, validationLabel } from './evidence';
-import { UNITS, formatQuantity, fromDisplay, toDisplay, type Quantity } from './units';
+import { PRESETS, SI, UNITS, displayUnit, formatFine, formatQuantity, formatSize, fromDisplay, toDisplay, type Quantity } from './units';
 
 describe('units', () => {
   it('round-trips every unit without drift', () => {
@@ -23,6 +23,19 @@ describe('units', () => {
     expect(toDisplay('force', 9.80665, 'kgf')).toBeCloseTo(1);
     expect(formatQuantity('power', 1500, 'kW')).toBe('1.5 kW');
     expect(formatQuantity('force', null, 'N')).toBe('—');
+  });
+  it('shows sizes in one unit, and small ones in a finer unit of the same system', () => {
+    expect(formatSize([4.5, 1.8, 1.25], 'm')).toBe('4.5 × 1.8 × 1.25 m');
+    expect(formatFine(0.0042, 'm')).toBe('4.2 mm');
+    expect(formatFine(0.0254, 'ft')).toBe('1 in');
+    expect(formatFine(0.0254, 'cm')).toBe('2.54 cm');
+  });
+  it('converts a value that carries its SI unit, and leaves other units alone', () => {
+    expect(displayUnit('m/s', PRESETS.Engineering)).toEqual({ label: 'km/h', factor: 3.6 });
+    expect(displayUnit('Pa', PRESETS.Imperial).label).toBe('psi');
+    expect(displayUnit('K', PRESETS.Imperial)).toEqual({ label: 'K', factor: 1 });
+    expect(displayUnit('1', SI).label).toBe('');
+    expect(displayUnit(null, SI)).toEqual({ label: '', factor: 1 });
   });
 });
 

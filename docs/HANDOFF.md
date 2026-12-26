@@ -86,8 +86,8 @@ cannot close: rasterize the triangle soup, flood the exterior, contour the bound
 tolerates open shells, non-manifold junctions and interpenetrating bodies, and refuses
 rather than returning a hollow shell when it leaks. Wrapped revisions carry
 `geometry_fidelity: "wrapped"` into validation, findings, the UI, `manifest()` and the
-HTML report. `VehicleAssem.STEP` now reaches `geometry_ready` (see VALIDATION.md); it has
-**not** been meshed or solved.
+HTML report. `VehicleAssem.STEP` reaches `geometry_ready`, and since 2026-12-25 it is also meshed and
+solved (see VALIDATION.md).
 
 **Mesh evidence is measured, not asserted.** `workflow.mesh_metrics` parses checkMesh's
 non-orthogonality, skewness, aspect ratio and negative volumes; `workflow.layer_coverage`
@@ -403,7 +403,7 @@ The plan is in the session plan file.
 - **Flowing lines.** Streamline dashes move at the solved local speed. They use the rakes' `IntegrationTime` and per-vertex RGBA (`src/viewer/effects.ts`, the `Viewport` prop `dashLayers`). The "Flowing lines" toggle sits next to the particles.
 - **Rim glow.** The `glow` flag on a layer sets opacity to (1 − |n·v|)². It is recomputed on every camera change and is on by default for shocks, vortices and noise clouds, with a toggle.
 - **Slice tools.** Sweep steps through a section stack on one colour range: `postpackage.merge_ranges` makes the stack range span every plane, and the slice uses the field's recommended range. "Face the slice" views a section from the side away from the body.
-- **Results card.** It is labelled "Not converged" and dimmed when the numerical checks did not pass. It shows a pressure/friction drag split and the free-stream Mach.
+- **Results card.** It is labelled "Review required" and dimmed when the numerical checks did not pass. It shows a pressure/friction drag split and the free-stream Mach.
 - **Rotor placement.** "Place the centre in 3D" on the rotor card takes the next click on the model, using the picker's world position. A plain click moves the centre within the rotor plane; Shift uses the surface point.
 - **Not done:**
   - Client-side arbitrary slicing: vtk.js cuts polydata only, and the volume export is an unstructured grid.
@@ -444,3 +444,28 @@ The plan is in the session plan file.
 - **Where it is exposed.** API `POST /api/simulations/{id}/finish`, MCP `gustsim_stop_simulation`. Schema migration 7 adds `runs.finish`, so the API backs up the database on first start.
 - **Design-advice fix.** The progress label now names the stage. The adjoint's force and residual tables move to `postProcessing_adjoint/` when it ends, because they would otherwise have been averaged into the reported loads.
 - **Details** are in VALIDATION.md. The adjoint stop path has not been seen on a real run: the smoke adjoint was too short to be stopped part-way.
+
+## Real CAD, faster solves and AirShaper parity (2026-12-25)
+
+Four phases on branch `cad-speed-parity`, one commit each. What ran and what did not is in VALIDATION.md.
+
+**CAD import and repair**
+- `cadimport.py` reads files, `surface.py` holds the mesh topology operations, `geometry.py` stores revisions. Imports clean each component on its own; a component that fails becomes a warning in `import_report`.
+- `Prepare(auto=True)` ("Fix automatically") runs clean → sew → cap flat openings → rebuild open components → rebuild everything, and stops once the surface is closed. The steps are in `auto_fix`.
+- `wrap.py` keeps every body, projects the wrap onto the CAD and limits its grid by memory (`resolution` is a request; `wrap_resolution_m` is what was used).
+- `spec.mesh.open_surfaces` is `refuse` (default), `as_is` or `flow_through`. `leak.py` grades openings before meshing and probes the finished mesh in a process of its own, because VTK has crashed there. A leak fails the mesh before the solve.
+- The mesh evidence also names `covered_surfaces` (the flow does not reach them) and `lost_surfaces` (thinner than the cells). Neither blocks; both are review items.
+
+**Speed**
+- `foam.GRADIENT_CACHE` is the important one. Any new function object that needs the velocity gradient is then almost free. It must stay off where the mesh moves (sliding mesh, morphing).
+- `postpackage.sections` samples all slices of an axis in one pass. Sampling visits every cell each time it runs, so doing it per slice took most of the packaging time.
+- Function objects that write fields use `executeControl writeTime`. Without it they compute every iteration and only write at the end.
+- `worker.carry_mesh_evidence` copies the checks of a reviewed mesh to a solve on it. A new mesh check must also be carried over there.
+- **Not done, and why.** Looser pressure settings are 19 % faster but would need the early-stop gate repeated. Warm starts cannot help where early stopping already acts at its minimum iteration count, and the gate only covers cold starts. Staying decomposed between mesh and solve, and moving field extraction to the post lane, would save seconds.
+- **GPU:** not used. The GPU work in v2606 is a separate development branch, with integration intended for v2612 ([OpenFOAM](https://www.openfoam.com/node/684)). Look again when that release is out; it means a new solver pin and a repeat of every check.
+
+**Videos**
+- `POST /api/runs/{id}/videos` queues an MP4 on the post lane: a slice sweep, a fly-around or a transient animation. `jobs/video.py` resolves the request against the results manifest and `videoframes.py` renders it with pvbatch. Only packaged layers are used. Every frame carries the run's status labels, because a video travels without the page around it.
+- Colour ranges and colormaps are copies of `src/lib/colormaps.ts` and `manifest.ARRAYS`. Change both sides together.
+
+**Larger meshes.** The worker cannot use more memory than Docker's virtual machine has, which on this computer is about 15 GB. To allow finer meshes, raise `memory` in `%UserProfile%\.wslconfig`, then restart WSL.

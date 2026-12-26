@@ -16,19 +16,19 @@
   --color-axis-y: #22c55e;
   --color-axis-z: #3b82f6;
   --radius-card: 0.875rem;
-  --shadow-card: 0 1px 2px rgb(15 23 42 / 0.06), 0 1px 1px rgb(15 23 42 / 0.03);
+  --shadow-card: 0 1px 2px rgb(28 25 23 / 0.05), 0 4px 14px -6px rgb(28 25 23 / 0.08);
   --shadow-pop: 0 10px 30px -10px rgb(15 23 42 / 0.25), 0 2px 6px rgb(15 23 42 / 0.08);
 }
 
 /* Semantic tokens: light is the default, dark under [data-theme=dark]. */
 :root {
   color-scheme: light;
-  --bg: #f5f6f8;
+  --bg: #f4f4f2;
   --surface: #ffffff;
-  --surface-2: #f8f9fb;
-  --surface-3: #eef1f4;
-  --line: #e4e7ec;
-  --line-strong: #cfd5dd;
+  --surface-2: #f8f8f6;
+  --surface-3: #efefec;
+  --line: #e6e5e1;
+  --line-strong: #d3d1cb;
   --ink: #222529;
   --ink-2: #3d434a;
   --muted: #646b76;
@@ -43,13 +43,16 @@
   --danger-soft: #fee2e2;
   --experimental: #7c3aed;
   --experimental-soft: #ede9fe;
-  --viewer-top: #f2f2f2;
-  --viewer-bottom: #f6f6f6;
-  --viewer-dot: rgb(15 23 42 / 0.07);
+  /* The 3D view: a warm light grey, with borderless white cards floating over it. */
+  --viewer-top: #f0efed;
+  --viewer-bottom: #f0efed;
+  --viewer-dot: rgb(28 25 23 / 0.07);
+  --shadow-float: 0 1px 2px rgb(28 25 23 / 0.06), 0 6px 20px -8px rgb(28 25 23 / 0.16);
+  --nav-active: #0077b6;
   --model-neutral: #b8c4cf;
   --model-selected: #02bbef;
   --model-rotor: #fc7253;
-  --pill-bar: rgb(209 213 219 / 0.72);
+  --pill-bar: rgb(214 213 209 / 0.78);
 }
 
 :root[data-theme="dark"] {
@@ -77,6 +80,9 @@
   --viewer-top: #0c1527;
   --viewer-bottom: #111c33;
   --viewer-dot: rgb(148 163 184 / 0.09);
+  /* A shadow does not show on a dark ground; a hairline separates the cards instead. */
+  --shadow-float: 0 0 0 1px #233047, 0 8px 24px -8px rgb(0 0 0 / 0.6);
+  --nav-active: #0369a1;
   --model-neutral: #8b9bb0;
   --model-selected: #22d3ee;
   --model-rotor: #fb923c;

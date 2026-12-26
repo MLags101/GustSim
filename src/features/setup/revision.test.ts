@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '../../api/types';
 import { ASSEMBLY, faces, model, operation } from '../../test/model';
-import { revisionTransform, reviseWorkspace } from './revision';
+import { fileUnit, revisionTransform, reviseWorkspace, scaleToRead } from './revision';
 import { defaultIntent, type SetupWorkspace } from './useSetup';
 
 const body = model('a', ['hull', 'duct', 'tyre', 'rim']);
@@ -91,5 +91,21 @@ describe('moving a setup to another geometry revision', () => {
     expect(performance.now() - start).toBeLessThan(1000);
     expect(result.workspace.intent!.patches).toHaveLength(Math.ceil(ASSEMBLY / 12) - 1);
     expect(result.widened).toBe(false);
+  });
+});
+
+describe('the unit of the file', () => {
+  const imported = (unit: string | undefined, ...rest: Record<string, unknown>[]) => model('a', ['hull'], { operations: [{ import: 'STL', import_units: unit }, ...rest.map(operation)] });
+  it('is read again with a scale, whatever was applied before', () => {
+    expect(scaleToRead(imported('mm'), 'm')).toBe(1000);
+    expect(scaleToRead(imported('mm'), 'mm')).toBe(1);
+    expect(scaleToRead(imported('m', { scale: 0.001 }), 'in')).toBeCloseTo(25.4, 9);
+    expect(fileUnit(imported('mm'), 1000)).toBe('m');
+    expect(fileUnit(imported('m', { scale: 0.001 }), 1)).toBe('mm');
+    expect(fileUnit(imported('mm'), 3)).toBeNull();
+  });
+  it('is no question for a file that names its own', () => {
+    expect(scaleToRead(imported(undefined), 'm')).toBeNull();
+    expect(fileUnit(imported(undefined), 1)).toBeNull();
   });
 });

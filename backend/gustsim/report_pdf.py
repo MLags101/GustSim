@@ -309,10 +309,14 @@ class Report:
                 y = self.paragraph(figure, 0.09, y, item['message'], width=100, size=8)
             y = self.paragraph(figure, 0.07, y, (self.insights or {}).get('disclaimer', ''), size=7, color=MUTED)
         figure.text(0.07, y-0.01, 'Numerical quality findings', fontsize=11, weight='bold', color=INK); y -= 0.035
-        for finding in self.result.get('findings', [])[:18]:
-            y = self.paragraph(figure, 0.07, y, f"{finding['status']} · {finding['code']}: {finding.get('detail', '')}", width=110, size=7.5)
-            if y < 0.08:
+        # Most serious first: what does not fit on the page must be the least important.
+        order = {'fail': 0, 'review': 1, 'unavailable': 2, 'pass': 3}
+        found = sorted(self.result.get('findings', []), key=lambda f: order.get(f['status'], 4))
+        for shown, finding in enumerate(found):
+            if y < 0.1:
+                figure.text(0.07, y, f'{len(found) - shown} more on the results page', fontsize=7.5, color=MUTED)
                 break
+            y = self.paragraph(figure, 0.07, y, f"{finding['status']} · {finding['code']}: {finding.get('detail', '')}", width=110, size=7.5)
 
     def appendix(self, figure):
         from .exports import manifest
@@ -323,7 +327,9 @@ class Report:
     def build(self, target):
         target = Path(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with self.PdfPages(target) as pdf:
+        # Pages are written as they are drawn: a download must never see a report without its end.
+        partial = target.with_name(target.name + '.partial')
+        with self.PdfPages(partial) as pdf:
             self.page(pdf, '', self.cover)
             self.page(pdf, 'Project details', self.details)
             self.page(pdf, '3D model', self.model)
@@ -338,6 +344,7 @@ class Report:
             info = pdf.infodict()
             info['Title'] = f'GustSim report · {self.spec.name}'
             info['Subject'] = ('Transient' if self.transient else 'Steady') + ' CFD results; experimental validation pending'
+        partial.replace(target)
         return target
 
 

@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
-import { EvidenceStrip, Pills, QuantityField, Segmented } from './index';
+import { Dialog, EvidenceStrip, NumberField, Pills, QuantityField, Segmented, VectorField } from './index';
 import { usePreferences } from '../state/preferences';
 import { useState } from 'react';
 
@@ -24,6 +24,28 @@ describe('ui primitives', () => {
     await userEvent.clear(input);
     await userEvent.type(input, '72');
     expect(Number(screen.getByRole('status', { hidden: true })?.textContent ?? screen.getByText(/^20/).textContent)).toBeCloseTo(20);
+  });
+
+  it('keeps the stored value of what is not being typed', async () => {
+    usePreferences.setState({ units: { ...usePreferences.getState().units, length: 'in' } });
+    const vector = vi.fn(), number = vi.fn(), centre = [0.1, 0.013, -0.053] as [number, number, number];
+    render(<><VectorField label="Centre" length value={centre} onChange={vector} /><NumberField label="Width" quantity="length" value={0.0254} min={0} onChange={number} /></>);
+    const x = screen.getByLabelText('Centre · in X') as HTMLInputElement;
+    await userEvent.clear(x); await userEvent.type(x, '10');
+    expect(vector.mock.lastCall![0]).toEqual([expect.closeTo(0.254, 9), centre[1], centre[2]]);
+    const width = screen.getByLabelText('Width · in') as HTMLInputElement;
+    expect(Number(width.value)).toBeCloseTo(1, 9);
+    await userEvent.clear(width); await userEvent.type(width, '2');
+    expect(number.mock.lastCall![0]).toBeCloseTo(0.0508, 9);
+  });
+
+  it('gives the focus back to what opened a dialog', async () => {
+    function Harness() { const [open, setOpen] = useState(false); return <><button onClick={() => setOpen(true)}>Video</button>{open && <Dialog open onOpenChange={setOpen} title="Video"><input aria-label="Length" /></Dialog>}</>; }
+    render(<Harness />);
+    await userEvent.click(screen.getByRole('button', { name: 'Video' }));
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Video' })).toHaveFocus());
   });
 
   it('segmented control is a radio group', async () => {

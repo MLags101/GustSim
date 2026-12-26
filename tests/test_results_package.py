@@ -119,6 +119,7 @@ def test_forces_frames_split_and_blockage(solved):
     assert split['basis'] == 'bbox_ends'
     assert result['blockage']['ratio'] == pytest.approx(1.0/4.0)
     assert result['parts'][0]['share_of_drag'] == pytest.approx(1.0, rel=1e-6) and result['parts_sum_check']['ok']
+    assert result['parts'][0]['moment_nm'] == {'wind': pytest.approx(wind['moment_nm']), 'object': pytest.approx(result['frames']['object']['total']['moment_nm'])}
     assert result['speed_curve']['points'][0]['drag_n'] < result['speed_curve']['points'][-1]['drag_n']
     assert 'extrapolated' in result['speed_curve']['assumption'].lower()
 
@@ -314,3 +315,37 @@ def test_section_stack_ranges_span_every_plane():
               {'name': 'Ma', 'association': 'point', 'components': 1, 'range': [0.2, 0.9]}]
     merged = {a['name']: a['range'] for a in merge_ranges(merge_ranges([], first), second)}
     assert merged == {'U_mag': [0.5, 4.0], 'Ma': [0.2, 0.9]}
+
+
+def test_interpolated_values_stay_within_the_solved_range():
+    """Interpolation in polyhedral cells overshoots; a section must not show a negative speed."""
+    pytest.importorskip('vtkmodules')
+    from types import SimpleNamespace
+    from vtkmodules.util import numpy_support
+    from vtkmodules.vtkCommonDataModel import vtkPolyData
+    from gustsim.postpackage import Package
+
+    def data(**arrays):
+        poly = vtkPolyData()
+        for name, values in arrays.items():
+            array = numpy_support.numpy_to_vtk(np.asarray(values, dtype=np.float32), deep=1)
+            array.SetName(name)
+            poly.GetPointData().AddArray(array)
+        return poly
+    section = data(U_mag=[-.1, 5, 30], IntegrationTime=[-1, 0, 99])
+    Package.bound(SimpleNamespace(volume=data(U_mag=[0, 12, 20]), np=numpy_support), section.GetPointData())
+    read = lambda name: numpy_support.vtk_to_numpy(section.GetPointData().GetArray(name)).tolist()
+    assert read('U_mag') == [0, 5, 20]
+    assert read('IntegrationTime') == [-1, 0, 99]  # not a solved field
+
+
+def test_unfinished_pdf_report_is_never_served(tmp_path, monkeypatch):
+    pytest.importorskip('matplotlib')
+    from gustsim import report_pdf
+    spec = validation.defaults(geometry.add_primitive(Primitive(shape='sphere', name='ball', radius=.1))['id'])
+    run = db.enqueue(spec.model_dump(mode='json'), 'solve')
+    report = report_pdf.Report(db.run(run['id']), spec, db.geometry(spec.geometry_id), tmp_path)
+    seen = []
+    monkeypatch.setattr(report, 'page', lambda pdf, *_: (seen.append((tmp_path/'report.pdf').exists()), pdf.savefig(report.plt.figure())))
+    report.build(tmp_path/'report.pdf')
+    assert seen and not any(seen) and (tmp_path/'report.pdf').stat().st_size > 0 and not list(tmp_path.glob('*.partial'))

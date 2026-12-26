@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from . import config, db, geometry, migrations, validation
-from .models import Batch, Prepare, Primitive, SimulationSpec, Sweep, ViewSpec, PresetRequest, RotorSuggestion
+from .models import Batch, Prepare, Primitive, SimulationSpec, Sweep, VideoRequest, ViewSpec, PresetRequest, RotorSuggestion
 from . import presets, workflow
 from . import projects
 
@@ -639,6 +639,18 @@ def queue_report(identifier:str):
     previous=db.runs(compact=True,kinds=('report',),parent_id=identifier,limit=500)
     active=next((r for r in previous if r['status'] in ('queued','running')),None)
     return active or enqueue(identifier,attempt=len(previous)+1)
+
+@app.post('/api/runs/{identifier}/videos',status_code=202)
+def queue_video(identifier:str,request:VideoRequest):
+    """Render an MP4 of the packaged result on the post lane. Follow it at /api/jobs/{id}."""
+    from .jobs.video import enqueue
+    return enqueue(identifier,request)
+
+@app.get('/api/runs/{identifier}/videos')
+def list_videos(identifier:str):
+    """Videos of a run, newest first; `url` is set once the file is ready."""
+    from .jobs.video import listing
+    return listing(identifier)
 
 @app.get('/api/compare')
 def compare_runs(runs:str,baseline:str|None=None,columns:str|None=None):

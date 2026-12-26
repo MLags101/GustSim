@@ -86,9 +86,9 @@ TOOLS = [
         "radius": {"type": "number"}, "inner_radius": {"type": "number"}, "length": {"type": "number"},
         "parent_id": {"type": "string"},
     }, ("shape",)),
-    _tool("gustsim_prepare_geometry", "Create a new prepared revision. cleanup keeps individual faces, which a pipe needs for its inlet and outlet. component welds each component into one boundary for external flow and rotors. wrap builds a labelled shrink-wrap approximation when the assembly will not close; loads on a wrap are loads on that approximation. The original revision is kept.", {
+    _tool("gustsim_prepare_geometry", "Create a new prepared revision. auto is the first choice when diagnostics.closed is false: it sews hairline gaps, caps flat openings and rebuilds only the components that are still open; auto_fix lists the steps and geometry_fidelity says whether anything became an approximation. cleanup keeps individual faces, which a pipe needs for its inlet and outlet. component welds each component into one boundary for external flow and rotors. wrap builds a labelled shrink-wrap approximation when the assembly will not close; loads on a wrap are loads on that approximation. The original revision is kept.", {
         "geometry_id": {"type": "string"},
-        "mode": {"type": "string", "enum": ["cleanup", "component", "wrap"]},
+        "mode": {"type": "string", "enum": ["auto", "cleanup", "component", "wrap"]},
         "wrap_resolution": {"type": "integer"},
         "wrap_close_gaps": {"type": "integer"},
     }, ("geometry_id", "mode")),
@@ -316,6 +316,8 @@ def _geometry_view(meta):
         "patches": [{"name": patch.get("name"), "triangles": patch.get("triangles")} for patch in meta.get("patches") or []],
         "parts": [{"id": part.get("id"), "name": part.get("name"), "patches": part.get("patches")} for part in parts],
         "wrap": meta.get("wrap"),
+        "auto_fix": meta.get("auto_fix"),
+        "import_report": meta.get("import_report"),
         "unit_hint": meta.get("unit_hint"),
         "parent_id": meta.get("parent_id"),
     }
@@ -517,7 +519,7 @@ class Session:
         return view
 
     def gustsim_prepare_geometry(self, geometry_id, mode, wrap_resolution=None, wrap_close_gaps=None):
-        body = {"repair": True, "component_surfaces": mode == "component", "wrap": mode == "wrap"}
+        body = {"auto": True} if mode == "auto" else {"repair": True, "component_surfaces": mode == "component", "wrap": mode == "wrap"}
         if wrap_resolution is not None:
             body["wrap_resolution"] = wrap_resolution
         if wrap_close_gaps is not None:

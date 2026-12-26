@@ -4,4 +4,4 @@ Importing this package registers each handler with `worker.JOB_HANDLERS`; the la
 runs on is declared in `db.KIND_LANES`.
 """
 
-from . import amr, optimise, package, report  # noqa: F401,E402
+from . import amr, optimise, package, report, video  # noqa: F401,E402

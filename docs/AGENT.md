@@ -74,7 +74,7 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 | Step | Tools |
 |---|---|
 | Service | `gustsim_status` |
-| Geometry | `gustsim_import_geometry` (STEP, IGES, STL, OBJ, glTF/GLB), `gustsim_create_primitive`, `gustsim_prepare_geometry`, `gustsim_describe_geometry`, `gustsim_list_geometry`, `gustsim_detect_rotor` |
+| Geometry | `gustsim_import_geometry` (STEP, IGES, STL, OBJ, PLY, glTF/GLB), `gustsim_create_primitive`, `gustsim_prepare_geometry`, `gustsim_describe_geometry`, `gustsim_list_geometry`, `gustsim_detect_rotor` |
 | Setup | `gustsim_preset`, `gustsim_validate`, `gustsim_estimate` |
 | Simulations (pipeline) | `gustsim_simulate`, `gustsim_simulation`, `gustsim_continue_simulation`, `gustsim_stop_simulation`, `gustsim_cancel_simulation`, `gustsim_list_simulations` |
 | Results | `gustsim_results`, `gustsim_compare`, `gustsim_export` |
@@ -89,7 +89,8 @@ File paths in `gustsim_import_geometry` and `gustsim_export` are paths on the ma
 
 1. **Check the service.** Call `gustsim_status`. Meshing and solving need the compute lane online. A simulation queued while the worker is offline waits for it.
 2. **Bring in the design.** Use `gustsim_import_geometry` with the file your CAD step wrote. Mesh formats need `units`. Every design change is a new immutable revision, so import each iteration rather than editing one in place.
-3. **Prepare it.**
+3. **Prepare it.** Import already cleans the model; prepare only when `diagnostics.closed` is false.
+   - `auto` sews, caps flat openings and rebuilds only the components that are still open. Check `geometry_fidelity` and `auto_fix` afterwards.
    - `component` welds each body into one surface, for external flow and rotors.
    - `cleanup` keeps faces, for a duct's inlet and outlet.
    - `wrap` is a labelled approximation for an assembly that will not close. Quote loads on a wrap as loads on the approximation.

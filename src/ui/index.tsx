@@ -95,7 +95,7 @@ export function Pills<T extends string>({ value, options, onChange, label }: { v
 
 /** A card floating over the full-bleed 3D view. */
 export function FloatCard({ title, right, children, className }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string }) {
-  return <section className={cx('rounded-xl border border-line bg-surface/95 shadow-[var(--shadow-card)] backdrop-blur', className)}>
+  return <section className={cx('rounded-xl bg-surface/95 shadow-[var(--shadow-float)] backdrop-blur', className)}>
     {(title || right) && <header className="flex items-center justify-between gap-2 px-3.5 pt-3">{typeof title === 'string' ? <h3 className="text-[13px] font-semibold">{title}</h3> : title}{right}</header>}
     <div className="space-y-2.5 px-3.5 pb-3.5 pt-2.5">{children}</div>
   </section>;
@@ -114,7 +114,14 @@ export function NumberInput({ value, onChange, step = 'any', min, max, ariaLabel
     onBlur={() => setDraft(null)} />;
 }
 
-export function NumberField({ label, value, onChange, hint, min, max, step, unit }: { label: string; value: number; onChange: (v: number) => void; hint?: ReactNode; min?: number; max?: number; step?: number | 'any'; unit?: string }) {
+/** With a `quantity` the value is SI, and is shown and edited in the user's unit, named in the label. */
+export function NumberField({ label: name, value, onChange, hint, min, max, step, unit, quantity }: { label: string; value: number; onChange: (v: number) => void; hint?: ReactNode; min?: number; max?: number; step?: number | 'any'; unit?: string; quantity?: Quantity }) {
+  const chosen = usePreferences((s) => (quantity ? s.units[quantity] : ''));
+  if (quantity) {
+    const { label, factor } = UNITS[quantity][chosen], scaled = (v?: number) => (v === undefined ? undefined : v * factor);
+    return <NumberField label={`${name} · ${label}`} value={value * factor} onChange={(v) => onChange(v / factor)} hint={hint} min={scaled(min)} max={scaled(max)} step={typeof step === 'number' && factor === 1 ? step : 'any'} />;
+  }
+  const label = name;
   return <Field label={label} hint={hint}><div className="flex items-center gap-2"><NumberInput value={value} onChange={onChange} min={min} max={max} step={step} ariaLabel={label} />{unit && <span className="text-xs text-muted">{unit}</span>}</div></Field>;
 }
 
@@ -131,8 +138,13 @@ export function QuantityField({ label, quantity, value, onChange, hint, min }: {
   </div></Field>;
 }
 
-export function VectorField({ label, value, onChange, hint }: { label: string; value: number[]; onChange: (v: [number, number, number]) => void; hint?: ReactNode }) {
-  const v = (value?.length === 3 ? value : [0, 0, 0]) as [number, number, number];
+/** A `length` vector is SI, and is shown and edited in the user's unit, named in the label. */
+export function VectorField({ label: name, value, onChange: change, hint, length = false }: { label: string; value: number[]; onChange: (v: [number, number, number]) => void; hint?: ReactNode; length?: boolean }) {
+  const unit = usePreferences((s) => UNITS.length[s.units.length]), factor = length ? unit.factor : 1;
+  const si = (value?.length === 3 ? value : [0, 0, 0]) as [number, number, number], label = length ? `${name} · ${unit.label}` : name;
+  // The components that are not being typed in keep their exact stored values.
+  const v = si.map((n) => n * factor);
+  const onChange = (shown: [number, number, number]) => change(shown.map((n, i) => (n === v[i] ? si[i] : n / factor)) as [number, number, number]);
   return <Field label={label} hint={hint}><div className="grid grid-cols-3 gap-2">
     {v.map((n, i) => <div key={i} className="relative">
       <span className={cx('pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-bold', ['text-axis-x', 'text-axis-y', 'text-axis-z'][i])}>{'XYZ'[i]}</span>
@@ -176,10 +188,14 @@ export function InfoTip({ content }: { content: ReactNode }) {
 }
 
 export function Dialog({ open, onOpenChange, title, description, children, wide = false }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children: ReactNode; wide?: boolean }) {
+  // Radix only knows a trigger inside the dialog; ours are opened from anywhere on the page.
+  const opener = useRef<Element | null>(null);
   return <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
     <RadixDialog.Portal>
       <RadixDialog.Overlay className="fixed inset-0 z-40 bg-slate-950/40 backdrop-blur-[2px]" />
-      <RadixDialog.Content className={cx('fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-pop)] sm:p-6', wide ? 'max-w-4xl' : 'max-w-lg')}>
+      <RadixDialog.Content onOpenAutoFocus={() => { opener.current = document.activeElement; }}
+        onCloseAutoFocus={(e) => { if (opener.current instanceof HTMLElement && opener.current.isConnected) { e.preventDefault(); opener.current.focus(); } }}
+        className={cx('fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-line bg-surface p-5 shadow-[var(--shadow-pop)] sm:p-6', wide ? 'max-w-4xl' : 'max-w-lg')}>
         <div className="mb-4 flex items-start justify-between gap-4">
           <div><RadixDialog.Title className="text-lg font-semibold">{title}</RadixDialog.Title>
             {description ? <RadixDialog.Description className="hint mt-1 text-sm">{description}</RadixDialog.Description> : <RadixDialog.Description className="sr-only">{title}</RadixDialog.Description>}</div>

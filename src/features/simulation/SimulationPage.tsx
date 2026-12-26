@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ComponentType } from 'react';
 import { Link, useLocation } from 'wouter';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useQueryClient } from '@tanstack/react-query';
-import { Activity, ArrowLeft, BarChart3, Boxes, Copy, Download, GitCompareArrows, Info, Lightbulb, Pencil, Spline, Wind } from 'lucide-react';
+import { Activity, ArrowLeft, BarChart3, Boxes, Copy, Download, GitCompareArrows, Info, Lightbulb, PanelLeftClose, PanelLeftOpen, Pencil, Spline, Wind } from 'lucide-react';
 import { isMissing, patch, post } from '../../api/client';
 import { qk, useDocument, useForces, useInsights, useManifest, useRun, useSimulation } from '../../api/queries';
 import { EmptyState, EvidenceStrip, ExperimentalBadge, LoadError, Spinner, Tip, cx, toast } from '../../ui';
@@ -17,19 +17,21 @@ import { CompareTab } from '../results/CompareTab';
 import { DownloadsTab, ElementsTab, InfoTab, hasElements } from '../results/OtherTabs';
 import { DesignTab } from '../results/DesignTab';
 import { isShare } from '../../share/bundle';
+import { usePreferences } from '../../state/preferences';
+import { formatQuantity } from '../../lib/units';
 
 const USE_CASE_LABEL: Record<string, string> = { aerodynamics: 'External aerodynamics', propeller: 'Rotor', pipe: 'Internal flow', custom: 'Custom' };
-// Results sections in AirShaper's order. The short label sits under the rail icon; the full
-// name is the accessible name and the tooltip.
-const ALL_TABS: [string, string, string, ComponentType<{ size?: number; strokeWidth?: number }>][] = [
-  ['flow', 'Flow', 'Flow', Wind], ['forces', 'Forces', 'Forces', BarChart3], ['elements', 'Elements', 'Elements', Boxes],
-  ['insights', 'Insights', 'Insights', Lightbulb], ['design', 'Design', 'Design advice', Spline], ['compare', 'Compare', 'Compare', GitCompareArrows],
-  ['downloads', 'Report', 'Report & downloads', Download], ['info', 'Info', 'Info', Info], ['progress', 'Run', 'Run', Activity],
+// Results sections in AirShaper's order: what the flow does, what to do about it, and the record.
+const GROUPS: [string, string, ComponentType<{ size?: number; strokeWidth?: number; className?: string }>][][] = [
+  [['flow', 'Flow', Wind], ['forces', 'Forces', BarChart3], ['elements', 'Elements', Boxes]],
+  [['design', 'Design advice', Spline], ['insights', 'Insights', Lightbulb]],
+  [['info', 'Info', Info], ['compare', 'Compare', GitCompareArrows], ['downloads', 'Report & downloads', Download], ['progress', 'Run', Activity]],
 ];
+const ALL_TABS = GROUPS.flat();
 // A shared report is read-only and offline: no comparisons, downloads or live run view.
 const SHARE_HIDDEN = ['compare', 'downloads', 'progress'];
 // Sections that are a full-bleed 3D view; the others scroll.
-const FULL_BLEED = ['flow', 'insights'];
+const FULL_BLEED = ['flow', 'forces', 'insights'];
 
 export default function SimulationPage({ id, tab }: { id: string; tab?: string }) {
   const simulation = useSimulation(id);
@@ -46,6 +48,7 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
   const [editing, setEditing] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
   const packaging = useBuildPackage(resultsId);
+  const { units, sectionNames, setSectionNames } = usePreferences();
   // The results package is written onto the solve run by a later job; the run itself is
   // already complete, so refresh it (and its documents) whenever the simulation advances.
   const progress = sim ? `${resultsId}/${sim.status}/${sim.stage}` : null;
@@ -101,7 +104,7 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
         {sim.tags.map((t) => <span key={t} className="chip">{t}</span>)}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted">
-        <span>{sim.geometry.filename}</span><span>{USE_CASE_LABEL[sim.setup_summary.use_case] || sim.setup_summary.use_case} · {sim.setup_summary.fluid} · {sim.setup_summary.speed_m_s} m/s</span>
+        <span>{sim.geometry.filename}</span><span>{USE_CASE_LABEL[sim.setup_summary.use_case] || sim.setup_summary.use_case} · {sim.setup_summary.fluid} · {formatQuantity('speed', sim.setup_summary.speed_m_s, units.speed)}</span>
         <span>{sim.setup_summary.tier[0].toUpperCase() + sim.setup_summary.tier.slice(1)} accuracy</span>{sim.cells && <span>{sim.cells.toLocaleString()} cells</span>}{sim.convergence && <span>{sim.convergence}</span>}
       </div>
     </div>
@@ -116,24 +119,30 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
 
   return <div className="flex h-[calc(100dvh-3.5rem)] min-h-[32rem] flex-col">
     {header}
-    <Tabs.Root value={active} onValueChange={(value) => navigate(`/simulations/${id}/${value}`, { replace: true })} orientation="vertical" className="flex min-h-0 flex-1">
-      <Tabs.List className="flex w-[4.25rem] shrink-0 flex-col items-stretch gap-0.5 overflow-y-auto border-r border-line bg-surface px-1.5 py-2 scrollbar-thin" aria-label="Results" data-tour="results-tabs">
-        {TABS.map(([key, short, label, Icon]) => <Tip key={key} content={label}>
-          <Tabs.Trigger value={key} aria-label={label} className={cx('relative flex w-14 flex-col items-center gap-0.5 rounded-lg px-1 py-1.5 text-[10px] font-semibold transition-colors',
-            active === key ? 'bg-accent-soft text-accent-ink' : 'text-muted hover:bg-surface-3 hover:text-ink')}>
-            <Icon size={19} strokeWidth={1.75} /><span className="truncate">{short}</span>
-            {key === 'insights' && insights.data?.insights.length ? <span className="absolute right-1 top-0.5 rounded-full bg-accent px-1 text-[9px] leading-4 text-white dark:text-slate-950">{insights.data.insights.length}</span> : null}
-          </Tabs.Trigger>
-        </Tip>)}
-      </Tabs.List>
-      <div className="relative min-w-0 flex-1 bg-bg">
-        {note && <div className="absolute inset-x-0 top-0 z-30 flex flex-wrap items-center gap-3 border-b border-line bg-surface/95 px-4 py-2 backdrop-blur"><StageTimeline simulation={sim} /><span className={note.tone === 'bad' ? 'text-xs text-danger' : note.tone === 'warn' ? 'text-xs text-warning' : 'hint'} role={note.tone === 'bad' ? 'alert' : undefined}>{note.text}</span>
+    {note && <div className="flex flex-wrap items-center gap-3 border-b border-line bg-surface/95 px-4 py-2 backdrop-blur"><StageTimeline simulation={sim} /><span className={note.tone === 'bad' ? 'text-xs text-danger' : note.tone === 'warn' ? 'text-xs text-warning' : 'hint'} role={note.tone === 'bad' ? 'alert' : undefined}>{note.text}</span>
           {note.action === 'package' && !isShare && <button className="btn-secondary btn-sm" disabled={packaging.building} onClick={packaging.build}>{packaging.building ? 'Queuing…' : 'Build the results again'}</button>}
           {note.action === 'run' && !isShare && <Link href={`/simulations/${id}/progress`} replace className="btn-secondary btn-sm">Open the run</Link>}</div>}
-        {TABS.map(([key]) => <Tabs.Content key={key} value={key} className={cx('absolute inset-0 outline-none', !FULL_BLEED.includes(key) && 'overflow-y-auto scrollbar-thin')}>
-          {FULL_BLEED.includes(key) ? section(key) : <div className="mx-auto w-full max-w-[1400px] p-4 sm:p-5">{section(key)}</div>}
-        </Tabs.Content>)}
+    <Tabs.Root value={active} onValueChange={(value) => navigate(`/simulations/${id}/${value}`, { replace: true })} orientation="vertical"
+      className={cx('relative min-h-0 flex-1 bg-bg [--viewer-left:3.75rem]', sectionNames && 'xl:[--viewer-left:12.25rem]')}>
+      <div className={cx('absolute left-3 top-3 z-20 flex max-h-[calc(100%-8rem)] flex-col gap-2 overflow-y-auto rounded-xl pb-4 [scrollbar-width:none]', sectionNames ? 'xl:w-44' : '')}>
+        <Tabs.List className="contents" aria-label="Results" data-tour="results-tabs">
+          {[GROUPS.slice(0, 2), GROUPS.slice(2)].map((card, i) => <div key={i} className="divide-y divide-line rounded-xl bg-surface/95 shadow-[var(--shadow-float)] backdrop-blur">
+            {i === 0 && <div className="hidden p-1.5 xl:block"><button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-xs text-muted hover:bg-surface-3 hover:text-ink" aria-pressed={sectionNames}
+              aria-label={sectionNames ? 'Hide the section names' : 'Show the section names'} onClick={() => setSectionNames(!sectionNames)}>{sectionNames ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}</button></div>}
+            {card.map((group) => group.filter(([key]) => TABS.some(([k]) => k === key))).filter((group) => group.length).map((group) => <div key={group[0][0]} className="space-y-0.5 p-1.5">
+              {group.map(([key, label, Icon]) => <Tip key={key} content={label}>
+                <Tabs.Trigger value={key} aria-label={label} className={cx('relative flex h-8 w-8 items-center justify-center gap-2.5 rounded-lg text-[13px] font-medium transition-colors', sectionNames && 'xl:w-[10.25rem] xl:justify-start xl:px-2',
+                  active === key ? 'bg-[var(--nav-active)] text-white' : 'text-ink-2 hover:bg-surface-3 hover:text-ink')}>
+                  <Icon size={17} strokeWidth={1.75} className="shrink-0" />{sectionNames && <span className="hidden truncate xl:inline">{label}</span>}
+                  {key === 'insights' && insights.data?.insights.length ? <span className={cx('absolute right-0.5 top-0 rounded-full px-1 text-[9px] font-semibold leading-4', active === key ? 'bg-white text-[var(--nav-active)]' : 'bg-accent text-white dark:text-slate-950', sectionNames && 'xl:right-2 xl:top-2')}>{insights.data.insights.length}</span> : null}
+                </Tabs.Trigger></Tip>)}
+            </div>)}
+          </div>)}
+        </Tabs.List>
       </div>
+      {TABS.map(([key]) => <Tabs.Content key={key} value={key} className={cx('absolute inset-0 outline-none', !FULL_BLEED.includes(key) && 'overflow-y-auto scrollbar-thin')}>
+          {FULL_BLEED.includes(key) ? section(key) : <div className="mx-auto w-full max-w-[1400px] p-4 pl-[calc(1rem+var(--viewer-left))]">{section(key)}</div>}
+        </Tabs.Content>)}
     </Tabs.Root>
   </div>;
 
@@ -143,7 +152,7 @@ export default function SimulationPage({ id, tab }: { id: string; tab?: string }
       case 'flow': return r && <FlowTab run={r} manifest={manifest.data || null} legacy={legacy} forces={forces.data || null}
         problem={manifest.data ? null : packaged && manifest.isError ? { title: 'The results could not be loaded', detail: manifest.error instanceof Error ? manifest.error.message : null, label: 'Try again', retry: () => void manifest.refetch() }
           : !packaged && note?.action === 'package' ? { title: 'The results package is missing', detail: note.text, label: 'Build the results again', retry: packaging.build } : null} />;
-      case 'forces': return r && <ForcesTab run={r} forces={forces.data || null} />;
+      case 'forces': return r && <ForcesTab run={r} forces={forces.data || null} manifest={manifest.data || null} />;
       case 'elements': return r && <ElementsTab run={r} data={elements.data} />;
       case 'insights': return r && <InsightsTab run={r} manifest={manifest.data || null} insights={insights.data || null} />;
       case 'design': return resultsId && <DesignTab runId={resultsId} />;

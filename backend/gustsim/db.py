@@ -11,7 +11,7 @@ from . import config
 # cad: OCP import and preparation in the API image. Each lane is its own process.
 LANES = ('compute', 'post', 'cad')
 KIND_LANES = {'view': 'post', 'package': 'post', 'report': 'post', 'insights': 'post', 'compare_surface': 'post',
-              'animate': 'post', 'amr_indicator': 'post', 'import': 'cad', 'prepare': 'cad'}
+              'animate': 'post', 'video': 'post', 'amr_indicator': 'post', 'import': 'cad', 'prepare': 'cad'}
 SIMULATION_KINDS = ('mesh', 'solve', 'case', 'adjoint', 'optimise', 'transient')
 TERMINAL = ('completed', 'failed', 'cancelled', 'interrupted')
 ONLINE_SECONDS = 15

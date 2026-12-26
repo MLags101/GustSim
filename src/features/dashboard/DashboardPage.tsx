@@ -159,7 +159,7 @@ export function DashboardPage() {
           : simulations.isError && !simulations.data ? <div className="p-5"><LoadError title="The simulations could not be loaded" error={simulations.error} onRetry={() => simulations.refetch()}> Your results are kept; this tries again automatically.</LoadError></div>
           : rows.length === 0 ? <EmptyState icon={<Wind size={22} />} title={all.length ? 'No simulations match these filters' : 'Your next simulation starts here'}
             actions={!all.length && <button className="btn-primary" onClick={() => setCreating(true)}><Plus size={16} />New simulation</button>}>
-            {!all.length && 'Import a STEP, IGES, STL, OBJ or glTF model, or try a sample. The model never leaves this computer.'}
+            {!all.length && 'Import a STEP, IGES, STL, OBJ, PLY or glTF model, or try a sample. The model never leaves this computer.'}
           </EmptyState>
           : viewMode === 'table' ? <div className="overflow-x-auto">
             <table className="table-clean min-w-[56rem]">

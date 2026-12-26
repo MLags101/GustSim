@@ -40,6 +40,31 @@ export const post = <T = any>(path: string, body?: unknown) =>
 export const put = <T = any>(path: string, body: unknown) => api<T>(path, { method: 'PUT', body: JSON.stringify(body) });
 export const patch = <T = any>(path: string, body: unknown) => api<T>(path, { method: 'PATCH', body: JSON.stringify(body) });
 
+/** POST a form with upload progress, which fetch does not report. `onProgress` gets the fraction
+ *  sent; 1 means the server has the whole file and is storing it. */
+export function upload<T = any>(path: string, form: FormData, { onProgress, signal }: { onProgress?: (fraction: number) => void; signal?: AbortSignal } = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const abort = () => request.abort();
+    const settle = (finish: () => void) => { signal?.removeEventListener('abort', abort); finish(); };
+    request.open('POST', `/api${path}`);
+    request.upload.onprogress = (event) => { if (event.lengthComputable && event.total) onProgress?.(event.loaded / event.total); };
+    request.upload.onload = () => onProgress?.(1);
+    request.onload = () => settle(() => {
+      let body: any = null;
+      try { body = JSON.parse(request.responseText); } catch { /* a proxy's error page */ }
+      if (request.status >= 200 && request.status < 300 && body) resolve(body as T);
+      else reject(new ApiError(request.status, body?.detail ?? (request.statusText || 'The server gave no usable answer')));
+    });
+    request.onerror = () => settle(() => reject(new TypeError('The upload was interrupted: GustSim could not be reached, or the file changed while it was read')));
+    const cancelled = () => Object.assign(new Error('The upload was cancelled'), { name: 'AbortError' });
+    request.onabort = () => settle(() => reject(cancelled()));
+    if (signal?.aborted) { reject(cancelled()); return; }
+    signal?.addEventListener('abort', abort);
+    request.send(form);
+  });
+}
+
 /** Download an API artifact through fetch so errors surface instead of an empty tab. */
 export async function download(path: string, fallbackName: string) {
   if (isShare) throw new ApiError(403, 'Downloads are not included in a shared report; ask the sender for the files');

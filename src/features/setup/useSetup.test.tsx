@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { model } from '../../test/model';
+import { TETRAHEDRON } from '../../test/scene.fixture';
 import { defaultIntent, useSetup } from './useSetup';
 
 const geometry = model('g', ['hull']);
@@ -15,7 +16,7 @@ function server() {
     if (path === '/projects/p' && options.method === 'PUT') { if (state.saveError) return reply({ detail: 'Workspace is too large' }, state.saveError); state.project = { ...state.project, ...body }; return reply(state.project); }
     if (path === '/projects/p') return reply(state.project);
     if (path === '/geometry/g') return reply(geometry);
-    if (path === '/geometry/g/scene') return reply({ points: [], polys: [], groups: [], patches: [] });
+    if (path === '/geometry/g/scene.bin') return new Response(Uint8Array.from(atob(TETRAHEDRON), (c) => c.charCodeAt(0)));
     if (path === '/presets/preview') {
       if (state.hold) await state.hold;
       return reply({ spec: { geometry_id: 'g', name: 'x', flow: { speed: body.speed }, domain: {}, references: {}, solver: {}, mesh: {}, elements: {}, use_case: { kind: 'aerodynamics', force_patches: ['hull'] } }, report: {}, review: [] });

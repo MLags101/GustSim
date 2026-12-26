@@ -18,7 +18,9 @@ import type { CameraPreset, SceneData, Vec3 } from '../api/types';
 import { COLORMAPS, type ColormapId } from '../lib/colormaps';
 import { loadPolyData, arrayInfo } from './data';
 import { boundsChanged } from './bounds';
-import { overlayGeometry, groundPlane, dimensionLines, orientedBoxes } from './overlays';
+import { paintGroups, placement, sceneCells, type Outline } from './sceneGeometry';
+import { cylinders, overlayGeometry, groundPlane, orientedBoxes } from './overlays';
+import type { View } from './projection';
 import { tracksFromPolyData, playbackPlan, particlePositions } from './playback';
 import { baseColors, dashWavelength, writeDashes, writeGlow } from './effects';
 
@@ -35,6 +37,8 @@ export interface ViewLayer {
   pickable?: boolean;
   subsample?: number;
   edges?: boolean;
+  /** The model's own surface: the frame's mesh-line switch applies to it. */
+  model?: boolean;
   ambient?: number;
   /** Hide this other layer once this one has loaded (an animated copy of the same surface). */
   replaces?: string;
@@ -48,6 +52,8 @@ export interface GeometryView {
   highlightGroups?: number[];
   onPick?: (group: number, modifiers: { ctrl: boolean; shift: boolean }, position: Vec3 | null) => void;
   opacity?: number;
+  /** Draw the triangle edges. */
+  edges?: boolean;
   colors?: { neutral: number[]; selected: number[]; highlight: number[] };
   /** Column-major 4×4 preview transform (not applied to the stored geometry). */
   matrix?: number[] | null;
@@ -55,8 +61,9 @@ export interface GeometryView {
 export interface Overlays {
   flow?: any; domain?: any; rotation?: any; bounds?: number[][];
   ground?: { up: number[]; offset: number } | null;
-  dimensions?: boolean;
   boxes?: { center: number[]; axis: number[]; up: number[]; size: number[] }[];
+  /** Round regions: propeller disks and additional rotating zones. */
+  cylinders?: { center: number[]; axis: number[]; radius: number; length: number }[];
   color?: [number, number, number];
 }
 export interface ProbeResult { layerId: string; field: string | null; value: number | null; components?: number[]; position: Vec3 | null; screen: { x: number; y: number }; cellId: number; partIndex?: number | null }
@@ -67,7 +74,10 @@ interface Props {
   geometry?: GeometryView | null;
   layers?: ViewLayer[];
   overlays?: Overlays | null;
-  cameraRequest?: { camera?: CameraPreset | null; fit?: boolean; nonce: number } | null;
+  /** Lines over the model, compared by identity. They follow the model's preview transform. */
+  outlines?: Outline[] | null;
+  /** `exact` keeps the camera's distance (zoom to a spot); otherwise everything visible is framed. */
+  cameraRequest?: { camera?: CameraPreset | null; fit?: boolean; exact?: boolean; nonce: number } | null;
   onCameraChange?: (camera: CameraPreset) => void;
   syncCamera?: CameraPreset | null;
   probeLayer?: { layerId: string; field: string | null } | null;
@@ -75,7 +85,10 @@ interface Props {
   onPickLayer?: (result: ProbeResult, modifiers: { ctrl: boolean; shift: boolean }) => void;
   anchors?: { id: string; point: Vec3 }[];
   onAnchors?: (positions: Record<string, AnchorPosition>) => void;
-  onDimensionLabels?: (labels: { axis: number; length: number; x: number; y: number; visible: boolean }[]) => void;
+  /** The camera and view size, on every change of either: for drawing over the 3D view. */
+  onView?: (view: View) => void;
+  /** Colour a layer by group (`array` holds the group of every cell) instead of by a field. */
+  highlight?: { layerId: string; array: string; selected: number[]; hovered: number[]; colors: { neutral: number[]; selected: number[]; highlight: number[] } } | null;
   background: [number, number, number];
   /** Per-layer replacement values for one field (transient animation frames), applied in place. */
   frames?: Record<string, { field: string; values: Float32Array }> | null;
@@ -191,11 +204,12 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     canvas?.addEventListener('contextmenu', noMenu);
 
     const cube = vtkAnnotatedCubeActor.newInstance();
-    cube.setDefaultStyle({ text: '', fontFamily: 'Figtree Variable, Arial, sans-serif', fontColor: '#ffffff', fontStyle: 'bold',
+    cube.setDefaultStyle({ text: '', fontFamily: 'Figtree Variable', fontColor: '#ffffff', fontStyle: 'bold',
       fontSizeScale: (res: number) => res / 2.1, edgeThickness: 0.06, edgeColor: '#0f172a', resolution: 256 } as any);
-    cube.setXPlusFaceProperty({ text: '+X', faceColor: '#ef4444' } as any);
-    cube.setXMinusFaceProperty({ text: '-X', faceColor: '#991b1b' } as any);
-    cube.setYPlusFaceProperty({ text: '+Y', faceColor: '#22c55e' } as any);
+    // The model is z-up: turn each label so it reads upright from the matching view button.
+    cube.setXPlusFaceProperty({ text: '+X', faceColor: '#ef4444', faceRotation: 90 } as any);
+    cube.setXMinusFaceProperty({ text: '-X', faceColor: '#991b1b', faceRotation: -90 } as any);
+    cube.setYPlusFaceProperty({ text: '+Y', faceColor: '#22c55e', faceRotation: 180 } as any);
     cube.setYMinusFaceProperty({ text: '-Y', faceColor: '#166534' } as any);
     cube.setZPlusFaceProperty({ text: '+Z', faceColor: '#3b82f6' } as any);
     cube.setZMinusFaceProperty({ text: '-Z', faceColor: '#1e3a8a' } as any);
@@ -312,16 +326,10 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
       handle.geometry = null;
     }
     if (!sceneData) { handle.renderWindow.render(); return; }
-    const hidden = new Set(props.geometry?.hiddenGroups || []);
-    const polys: number[] = [], groups: number[] = [];
-    for (let i = 0, cell = 0; i < sceneData.polys.length;) {
-      const count = sceneData.polys[i], group = sceneData.groups[cell++];
-      if (!hidden.has(group)) { for (let k = 0; k <= count; k++) polys.push(sceneData.polys[i + k]); groups.push(group); }
-      i += count + 1;
-    }
+    const { polys, groups } = sceneCells(sceneData, props.geometry?.hiddenGroups);
     const poly = vtkPolyData.newInstance();
-    poly.getPoints().setData(new Float32Array(sceneData.points), 3);
-    poly.getPolys().setData(new Uint32Array(polys));
+    poly.getPoints().setData(sceneData.points, 3);
+    poly.getPolys().setData(polys);
     const colors = vtkDataArray.newInstance({ name: 'componentColors', numberOfComponents: 3, values: new Uint8Array(groups.length * 3) });
     poly.getCellData().setScalars(colors);
     const mapper = vtkMapper.newInstance();
@@ -332,29 +340,55 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     const actor = vtkActor.newInstance();
     actor.setMapper(mapper);
     const property = actor.getProperty();
-    property.setSpecular(0.25); property.setSpecularPower(30); property.setDiffuse(0.9); property.setAmbient(0.12);
+    // The light sits at the camera: enough ambient keeps surfaces seen edge-on readable, not black.
+    property.setSpecular(0.12); property.setSpecularPower(30); property.setDiffuse(0.68); property.setAmbient(0.34);
     handle.renderer.addActor(actor);
+    actor.setUserMatrix(Float64Array.from(placement(sceneData.center, latest.current.geometry?.matrix)) as any);
     handle.geometry = { actor, mapper, poly, colors, groups };
     recolor(handle, latest.current.geometry);
     // Another model, or the same one rescaled or moved: frame it again. Hiding a part or preparing
     // the surface keeps the user's view.
-    const extent = [...poly.getBounds()];
+    const extent = [...poly.getBounds()].map((v, i) => v + sceneData.center[i >> 1]);
     if (boundsChanged(handle.extent, extent)) { handle.fitted = false; handle.overlayFitted = false; }
     handle.extent = extent;
     fitIfFirst(handle);
     handle.renderWindow.render();
   }, [ready, sceneData, hiddenKey]);
 
-  const selectionKey = JSON.stringify([props.geometry?.selectedGroups, props.geometry?.highlightGroups, props.geometry?.colors, props.geometry?.opacity, props.geometry?.matrix]);
+  const selectionKey = JSON.stringify([props.geometry?.selectedGroups, props.geometry?.highlightGroups, props.geometry?.colors, props.geometry?.opacity, props.geometry?.matrix, props.geometry?.edges]);
   useEffect(() => {
     const handle = scene.current;
     if (!handle?.geometry) return;
     recolor(handle, latest.current.geometry);
     handle.geometry.actor.getProperty().setOpacity(latest.current.geometry?.opacity ?? 1);
-    const matrix = latest.current.geometry?.matrix;
-    handle.geometry.actor.setUserMatrix(Float64Array.from(matrix || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
+    handle.geometry.actor.getProperty().setEdgeVisibility(!!latest.current.geometry?.edges);
+    handle.geometry.actor.getProperty().setEdgeColor(...EDGES);
+    const view = latest.current.geometry;
+    if (view) handle.geometry.actor.setUserMatrix(Float64Array.from(placement(view.scene.center, view.matrix)));
     handle.renderWindow.render();
   }, [ready, selectionKey, sceneData, hiddenKey]);
+
+  // --- outlines (opening rims, leak markers) -------------------------------------------------
+  const matrixKey = (props.geometry?.matrix || []).join(',');
+  useEffect(() => {
+    const handle = scene.current;
+    if (!handle || !props.outlines?.length) return;
+    const made = props.outlines.map((outline) => {
+      const poly = vtkPolyData.newInstance();
+      poly.getPoints().setData(outline.points, 3);
+      poly.getLines().setData(outline.lines);
+      return addActor(handle, poly, (actor) => {
+        const property = actor.getProperty();
+        property.setColor(...outline.color); property.setLineWidth(outline.width); property.setAmbient(1); property.setDiffuse(0);
+        actor.setUserMatrix(Float64Array.from(placement(outline.center, latest.current.geometry?.matrix)));
+      });
+    });
+    handle.renderWindow.render();
+    return () => {
+      for (const item of made) { handle.renderer.removeActor(item.actor); item.actor.delete(); item.mapper.delete(); item.poly.delete(); }
+      if (scene.current === handle) handle.renderWindow.render();
+    };
+  }, [ready, props.outlines, matrixKey]);
 
   // --- result layers -------------------------------------------------------------------------
   const layersKey = JSON.stringify(props.layers || []);
@@ -418,6 +452,33 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     return () => { alive = false; };
   }, [ready, layersKey]);
 
+  // --- part colours -------------------------------------------------------------------------
+  const highlightKey = JSON.stringify(props.highlight || null);
+  useEffect(() => {
+    const handle = scene.current, wanted = props.highlight;
+    if (!handle) return;
+    for (const [id, entry] of handle.layers) {
+      if (!entry.paint || id === wanted?.layerId) continue;
+      entry.paint = null;
+      const layer = (latest.current.layers || []).find((l) => l.id === id);
+      if (layer) applyLayer(handle, layer);
+    }
+    const entry = wanted && handle.layers.get(wanted.layerId);
+    const groups = entry?.poly?.getCellData().getArrayByName(wanted!.array)?.getData();
+    if (groups) {
+      if (entry.paint?.poly !== entry.poly) {
+        const array = vtkDataArray.newInstance({ name: PAINT, numberOfComponents: 3, values: new Uint8Array(3 * groups.length) });
+        entry.poly.getCellData().removeArray(PAINT);
+        entry.poly.getCellData().addArray(array);
+        entry.paint = { poly: entry.poly, array };
+      }
+      paintGroups(groups, wanted!.selected, wanted!.hovered, wanted!.colors, entry.paint.array.getData());
+      entry.paint.array.modified(); entry.poly.modified();
+      showPaint(entry);
+    }
+    handle.renderWindow.render();
+  }, [ready, loaded, highlightKey]);
+
   // --- animation frames: swap one field's values without reloading geometry ------------------
   useEffect(() => {
     const handle = scene.current;
@@ -457,13 +518,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     if (o?.boxes?.length) {
       made.push(addActor(handle, orientedBoxes(o.boxes), (actor) => { actor.getProperty().setColor(0.25, 0.33, 0.77); actor.getProperty().setLineWidth(2); }));
     }
-    let labels: any[] = [];
-    if (o?.dimensions && o.bounds) {
-      const dims = dimensionLines(o.bounds);
-      labels = dims.labels;
-      made.push(addActor(handle, dims.poly, (actor) => { actor.getProperty().setColor(0.94, 0.27, 0.27); actor.getProperty().setLineWidth(1.5); }));
+    if (o?.cylinders?.length) {
+      made.push(addActor(handle, cylinders(o.cylinders), (actor) => { actor.getProperty().setColor(...color); actor.getProperty().setLineWidth(2); }));
     }
-    handle.dimensionLabels = labels;
     // Frame the model together with its flow arrows the first time they appear.
     if (made.length && !handle.overlayFitted && (handle.geometry || handle.layers.size)) {
       handle.overlayFitted = true;
@@ -474,7 +531,6 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     updateAnchors(handle, latest.current);
     return () => {
       for (const item of made) { handle.renderer.removeActor(item.actor); item.actor.delete(); item.mapper.delete(); item.poly.delete?.(); }
-      handle.dimensionLabels = [];
       if (scene.current === handle) handle.renderWindow.render();
     };
   }, [ready, overlayKey]);
@@ -486,7 +542,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(prop
     if (!handle || !request) return;
     if (request.camera) presetCamera(handle.renderer, request.camera);
     if (request.fit || !request.camera) handle.renderer.resetCamera();
-    else {
+    else if (!request.exact) {
       // Keep the requested direction but frame what is visible.
       const camera = handle.renderer.getActiveCamera();
       const direction = camera.getDirectionOfProjection();
@@ -647,6 +703,15 @@ function addActor(handle: any, poly: any, style: (actor: any) => void) {
   return { actor, mapper, poly };
 }
 
+/** The per-cell colours of `highlight`, and the colour of triangle edges. */
+const PAINT = '__parts', EDGES = [0.32, 0.36, 0.42] as const;
+function showPaint(entry: any) {
+  entry.mapper.setScalarModeToUseCellFieldData();
+  entry.mapper.setColorByArrayName(PAINT);
+  entry.mapper.setColorModeToDirectScalars();
+  entry.mapper.setScalarVisibility(true);
+}
+
 function fitIfFirst(handle: any) {
   if (handle.fitted) return;
   handle.fitted = true;
@@ -668,13 +733,7 @@ function recolor(handle: any, geometry: GeometryView | null | undefined) {
   const g = handle.geometry;
   if (!g || !geometry) return;
   const colors = geometry.colors || { neutral: [184, 196, 207], selected: [2, 187, 239], highlight: [252, 114, 83] };
-  const selected = new Set(geometry.selectedGroups || []);
-  const highlight = new Set(geometry.highlightGroups || []);
-  const values = g.colors.getData() as Uint8Array;
-  g.groups.forEach((group: number, i: number) => {
-    const rgb = selected.has(group) ? colors.selected : highlight.has(group) ? colors.highlight : colors.neutral;
-    values[i * 3] = rgb[0]; values[i * 3 + 1] = rgb[1]; values[i * 3 + 2] = rgb[2];
-  });
+  paintGroups(g.groups, geometry.selectedGroups || [], geometry.highlightGroups || [], colors, g.colors.getData() as Uint8Array);
   g.colors.modified();
   g.poly.modified();
 }
@@ -714,7 +773,7 @@ function applyLayer(handle: any, layer: ViewLayer) {
   property.setOpacity(entry.glow ? 1 : layer.opacity ?? 1);
   property.setLineWidth(layer.lineWidth ?? 1);
   property.setEdgeVisibility(!!layer.edges);
-  property.setEdgeColor(0.2, 0.25, 0.3);
+  property.setEdgeColor(...EDGES);
   property.setAmbient(layer.ambient ?? 0.25);
   property.setDiffuse(0.85);
   property.setSpecular(0.15);
@@ -723,6 +782,8 @@ function applyLayer(handle: any, layer: ViewLayer) {
   // Translucent iso-surfaces render after opaque surfaces.
   actor.setForceTranslucent((layer.opacity ?? 1) < 1 || !!entry.glow);
   if (entry.glow) updateGlow(handle);
+  // The part colours outlive a change of the layer (mesh lines on or off).
+  if (entry.paint?.poly === entry.poly && scene_props(handle)?.highlight?.layerId === layer.id) showPaint(entry);
 }
 
 /** Per-point base colours of a layer: its colour map on `layer.field`, else its plain colour. */
@@ -847,5 +908,8 @@ function updateAnchors(handle: any, props: Props) {
     for (const anchor of props.anchors) positions[anchor.id] = project(anchor.point);
     props.onAnchors(positions);
   }
-  if (props.onDimensionLabels) props.onDimensionLabels((handle.dimensionLabels || []).map((l: any) => ({ axis: l.axis, length: l.length, ...project(l.point) })));
+  if (props.onView) {
+    const camera = handle.renderer.getActiveCamera();
+    props.onView({ position: camera.getPosition(), focal_point: camera.getFocalPoint(), view_up: camera.getViewUp(), angle: camera.getViewAngle(), width: width / dpr, height: height / dpr });
+  }
 }

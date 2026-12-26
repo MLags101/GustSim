@@ -14,6 +14,32 @@ export function partRows(geometry: Geometry): PartRow[] {
   });
 }
 
+/** Components that are not assemblies: the parts that own surfaces themselves. */
+export function leafParts(geometry: Geometry): { id: string; name: string; patches: string[] }[] {
+  const parents = new Set((geometry.parts || []).map((p) => p.parent_id));
+  return (geometry.parts || []).filter((p) => !parents.has(p.id));
+}
+
+/** Surface name → the part it belongs to. */
+export function partOfSurface(geometry: Geometry): Map<string, { id: string; name: string; patches: string[] }> {
+  return new Map(leafParts(geometry).flatMap((part) => part.patches.map((name) => [name, part] as const)));
+}
+
+/** Readable surface names: the part, and its CAD face when the part shows several. */
+export function surfaceLabels(geometry: Geometry): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of leafParts(geometry)) part.patches.forEach((name, i) => {
+    out.set(name, part.patches.length === 1 ? part.name : `${part.name} · face ${/_face_(\d+)$/.exec(name)?.[1] ?? i + 1}`);
+  });
+  return out;
+}
+
+/** Whether every surface is closed. Parts that share an edge are closed but not watertight;
+ *  models imported before that distinction only record watertight. */
+export const isClosed = (geometry: Geometry) => Boolean(geometry.diagnostics.closed ?? geometry.diagnostics.watertight);
+/** Defects that stop meshing and that "Fix automatically" addresses. */
+export const needsFix = (geometry: Geometry) => !isClosed(geometry) || geometry.diagnostics.winding_consistent === false || !!geometry.diagnostics.degenerate_faces;
+
 export const groupIndex = (geometry: Geometry | undefined) => new Map((geometry?.patches || []).map((p) => [p.name, p.group]));
 
 /** The scene's cell groups of the named surfaces; unknown names are skipped. */

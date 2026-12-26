@@ -1,5 +1,6 @@
 import type { Geometry, Vec3 } from '../../api/types';
 import { apply, rotation, transformMatrix } from '../../lib/euler';
+import { isClosed } from './parts';
 import type { ElementsDraft, Intent, Overrides, SetupWorkspace } from './useSetup';
 
 /** What happened to the setup when it moved to another geometry revision. */
@@ -108,6 +109,8 @@ export function reviseWorkspace(w: SetupWorkspace, previous: Geometry | undefine
   }
 
   const overrides: Overrides = { ...(w.overrides || {}) };
+  // Accepting an open surface was a decision about openings that are gone once the model is closed.
+  if (isClosed(next)) delete overrides.open_surfaces;
   // Outside a body the automatic point always lies in the flow; a rotated one may leave the tunnel.
   if (overrides.fluid_point) {
     if (affine && (!rotated || w.intent?.kind === 'pipe')) overrides.fluid_point = point(overrides.fluid_point);
@@ -146,4 +149,21 @@ export function reviseWorkspace(w: SetupWorkspace, previous: Geometry | undefine
     overrides.elements = Object.fromEntries(Object.entries(elements).filter(([, list]) => list)) as ElementsDraft;
   }
   return { workspace: { ...w, geometry_id: next.id, intent, overrides, attestation: undefined, ack: '' }, cleared, moved, widened };
+}
+
+/** Metres that one unit of the imported file stands for in this revision; null when the file named
+ *  its own unit, so there is nothing to choose. */
+function fileFactor(geometry: Geometry): number | null {
+  const [first, ...rest] = geometry.operations || [], unit = UNIT_FACTOR[first?.import_units];
+  return unit ? rest.reduce((f, op) => f * (op.scale ?? 1) * (UNIT_FACTOR[op.units ?? 'm'] ?? 1), unit) : null;
+}
+/** The scale that makes this revision read the file in another unit. */
+export function scaleToRead(geometry: Geometry, unit: string): number | null {
+  const factor = fileFactor(geometry);
+  return factor && Number((UNIT_FACTOR[unit] / factor).toPrecision(12));
+}
+/** The unit the file is read in with this scale previewed, or null for any other scale. */
+export function fileUnit(geometry: Geometry, scale: number): string | null {
+  const factor = fileFactor(geometry);
+  return (factor && Object.keys(UNIT_FACTOR).find((u) => Math.abs(UNIT_FACTOR[u] / (factor * scale) - 1) < 1e-6)) || null;
 }

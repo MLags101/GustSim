@@ -161,6 +161,20 @@ class Package:
             if name not in names:
                 attributes.RemoveArray(name)
 
+    def bound(self, attributes):
+        """Limit values interpolated from the volume to the range they came from. Interpolation in
+        polyhedral cells overshoots: a wake section showed a flow speed of -0.1 m/s."""
+        for i in range(attributes.GetNumberOfArrays()):
+            array = attributes.GetArray(i)
+            source = self.volume.GetPointData().GetArray(array.GetName()) if array is not None else None
+            if source is None or array.GetNumberOfComponents() != 1 or source.GetNumberOfComponents() != 1 or not array.GetNumberOfTuples():
+                continue
+            low, high = source.GetFiniteRange()
+            if low <= high:
+                values = self.np.vtk_to_numpy(array)
+                np.clip(values, low, high, out=values)
+                array.Modified()
+
     def kinematic(self, p):
         """Gauge pressure as kinematic p (m²/s²) whatever the solver wrote, or None."""
         gauge = pressure_convention.gauge_pa(p, self.pressure)
@@ -493,6 +507,7 @@ class Package:
         normals.Update()
         surface = normals.GetOutput()
         self.keep(surface.GetPointData(), {'U_mag', 'Normals', 'elevation_m', 'Ma'})
+        self.bound(surface.GetPointData())
         self.keep(surface.GetCellData(), set())
         return surface
 
@@ -644,6 +659,7 @@ class Package:
                 if not lines.GetNumberOfCells():
                     continue
                 self.keep(lines.GetPointData(), {'U_mag', 'Cpt', 'pressure_pa', 'IntegrationTime', 'Ma'})
+                self.bound(lines.GetPointData())
                 self.keep(lines.GetCellData(), {'SeedIds'})
                 orientation = 'horizontal' if kind == 'h' else 'vertical'
                 record = self.layer(f'rake_{kind}_{i}', 'streamlines', lines, f'rakes/{kind}_{i:02d}.vtp',
@@ -673,22 +689,30 @@ class Package:
             span = high - low
             scale = SECTION_LONGEST/max(span[others[0]], span[others[1]], 1e-12)
             items, arrays = [], []
+            if not n:
+                continue
+            # The planes are evenly spaced, so one image holds them all. Sampling visits every cell
+            # of the mesh each time it runs; doing it per plane took most of the packaging time.
+            dims = [n if a == axis else max(8, int(round(span[a]*scale))) for a in range(3)]
+            bounds = []
+            for a in range(3):
+                bounds += [positions[0], positions[-1]] if a == axis else [float(low[a]), float(high[a])]
+            resample = self.filters.vtkResampleToImage()
+            resample.SetInputDataObject(self.volume)
+            resample.SetUseInputBounds(False)
+            resample.SetSamplingBounds(bounds)
+            resample.SetSamplingDimensions(*dims)
+            resample.Update()
+            stack = resample.GetOutput()
+            # Blanking refers to the cells between planes; the point mask below decides instead.
+            for attributes in (stack.GetPointData(), stack.GetCellData()):
+                attributes.RemoveArray('vtkGhostType')
             for k, position in enumerate(positions):
-                dims = [1, 1, 1]
-                for a in others:
-                    dims[a] = max(8, int(round(span[a]*scale)))
-                bounds = []
-                for a in range(3):
-                    bounds += [position, position] if a == axis else [float(low[a]), float(high[a])]
-                resample = self.filters.vtkResampleToImage()
-                resample.SetInputDataObject(self.volume)
-                resample.SetUseInputBounds(False)
-                resample.SetSamplingBounds(bounds)
-                resample.SetSamplingDimensions(*dims)
-                resample.Update()
-                image = resample.GetOutput()
+                extent = [0, dims[0]-1, 0, dims[1]-1, 0, dims[2]-1]
+                extent[2*axis] = extent[2*axis+1] = k
                 to_poly = geometry_filter.vtkImageDataGeometryFilter()
-                to_poly.SetInputData(image)
+                to_poly.SetInputData(stack)
+                to_poly.SetExtent(extent)
                 to_poly.Update()
                 threshold = self.filters.vtkThreshold()
                 threshold.SetInputData(to_poly.GetOutput())
@@ -705,6 +729,7 @@ class Package:
                 if not poly.GetNumberOfCells():
                     continue
                 self.keep(poly.GetPointData(), {'U_mag', 'pressure_pa', 'Cp', 'Cpt', 'Ma', 'T', 'rho', 'p0_ratio', 'density_gradient'})
+                self.bound(poly.GetPointData())
                 self.keep(poly.GetCellData(), set())
                 relative = f'sections/{name}/{k:02d}.vtp'
                 self.write(poly, relative)

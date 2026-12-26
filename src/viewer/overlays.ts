@@ -112,6 +112,20 @@ export function orientedBoxes(boxes:{center:number[];axis:number[];up:number[];s
   const poly=vtkPolyData.newInstance();poly.getPoints().setData(new Float32Array(points),3);poly.getLines().setData(new Uint32Array(lines));return poly;
 }
 
+/** Outlines of round regions: both ends, the middle and a few struts. */
+export function cylinders(items:{center:number[];axis:number[];radius:number;length:number}[]){
+  const points:number[]=[],lines:number[]=[];
+  const segment=(a:number[],b:number[])=>{const i=points.length/3;points.push(...a,...b);lines.push(2,i,i+1);};
+  for(const {center,axis,radius,length} of items){
+    const a=unit(axis),basis=[0,0,0];basis[a.map(Math.abs).indexOf(Math.min(...a.map(Math.abs)))]=1;
+    const u=unit(cross(a,basis)),v=unit(cross(a,u));
+    const at=(k:number,z:number)=>{const t=k*Math.PI/24;return center.map((n,i)=>n+a[i]*z+radius*(u[i]*Math.cos(t)+v[i]*Math.sin(t)));};
+    const levels=length>0?[-length/2,length/2]:[0];
+    for(let k=0;k<48;k++){for(const z of levels)segment(at(k,z),at(k+1,z));if(k%12===0){segment(center,at(k,0));if(length>0)segment(at(k,-length/2),at(k,length/2));}}
+  }
+  const poly=vtkPolyData.newInstance();poly.getPoints().setData(new Float32Array(points),3);poly.getLines().setData(new Uint32Array(lines));return poly;
+}
+
 /** Grey ground plane under the model (setup preview; the case uses the domain's bottom face). */
 export function groundPlane(bounds:number[][],up:number[]=[0,0,1],offset=0){
   const axis=unit(up),k=axis.map(Math.abs).indexOf(Math.max(...axis.map(Math.abs)));
@@ -122,21 +136,4 @@ export function groundPlane(bounds:number[][],up:number[]=[0,0,1],offset=0){
   const c0=(lo[others[0]]+hi[others[0]])/2,c1=(lo[others[1]]+hi[others[1]])/2,h=span*1.6;
   const pts=[corner(c0-h,c1-h),corner(c0+h,c1-h),corner(c0+h,c1+h),corner(c0-h,c1+h)];
   const poly=vtkPolyData.newInstance();poly.getPoints().setData(new Float32Array(pts.flat()),3);poly.getPolys().setData(new Uint32Array([4,0,1,2,3]));return poly;
-}
-
-/** Dimension lines along the model's bounding box and where to place their labels. */
-export function dimensionLines(bounds:number[][]){
-  const points:number[]=[],lines:number[]=[],labels:{axis:number;point:number[];length:number}[]=[];
-  const lo=bounds[0],hi=bounds[1],span=Math.max(...lo.map((n,i)=>hi[i]-n)),gap=span*.08,tick=span*.03;
-  const segment=(a:number[],b:number[])=>{const i=points.length/3;points.push(...a,...b);lines.push(2,i,i+1);};
-  for(let axis=0;axis<3;axis++){
-    // Offset each dimension line outside the box along the next axis.
-    const side=(axis+1)%3,start=lo.slice(),end=lo.slice();start[side]-=gap;end[side]-=gap;end[axis]=hi[axis];
-    if(axis===2){start[0]-=gap;end[0]-=gap;start[side]+=gap;end[side]+=gap;}
-    segment(start,end);
-    for(const p of [start,end]){const a=p.slice(),b=p.slice();a[side]-=tick;b[side]+=tick;segment(a,b);}
-    labels.push({axis,point:start.map((n,i)=>(n+end[i])/2),length:hi[axis]-lo[axis]});
-  }
-  const poly=vtkPolyData.newInstance();poly.getPoints().setData(new Float32Array(points),3);poly.getLines().setData(new Uint32Array(lines));
-  return {poly,labels};
 }

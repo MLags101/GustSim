@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { StudyPath } from '../../api/types';
 import { usePreferences } from '../../state/preferences';
-import { UNITS, editable, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
+import { UNITS, editable, formatQuantity, fromDisplay, significant, toDisplay, type Quantity } from '../../lib/units';
 import { Dialog, Notice, NumberField, Segmented, VectorField, cx, toast } from '../../ui';
 import type { SetupState } from '../setup/useSetup';
 
@@ -90,10 +90,10 @@ export function BatchDialog({ s, onClose, onLaunched }: { s: SetupState; onClose
       <label className="block text-sm"><span className="label">Batch name</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></label>
       {mode === 'trim' ? <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
-          <NumberField label="Vehicle mass" unit="kg" value={trim.mass_kg} min={0.001} step={0.1} onChange={(mass_kg) => setTrim({ ...trim, mass_kg })} hint={`Weight ${significant(trim.mass_kg * 9.80665, 3)} N`} />
+          <NumberField label="Vehicle mass" unit="kg" value={trim.mass_kg} min={0.001} step={0.1} onChange={(mass_kg) => setTrim({ ...trim, mass_kg })} hint={`Weight ${formatQuantity('force', trim.mass_kg * 9.80665, units.force, 3)}`} />
           <NumberField label="At most" unit="iterations" value={trim.max_iterations} min={2} max={10} step={1} onChange={(max_iterations) => setTrim({ ...trim, max_iterations })} />
         </div>
-        <VectorField label="Centre of gravity · m" value={trim.cg} onChange={(cg) => setTrim({ ...trim, cg })} />
+        <VectorField length label="Centre of gravity" value={trim.cg} onChange={(cg) => setTrim({ ...trim, cg })} />
         <p className="hint">Each iteration is a full simulation at the current pitch and disk thrusts. Its drag, lift and pitching moment give the next pitch (thrust tilted to overcome drag), total thrust (holding the weight) and front/rear split (cancelling the pitching moment about the centre of gravity). It stops when the pitch changes by less than 0.75 degrees and the thrust by less than 2 %.</p>
         <div className="flex justify-end gap-2">
           <button className="btn-secondary" onClick={onClose}>Cancel</button>

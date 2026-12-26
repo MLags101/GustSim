@@ -3,6 +3,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { Router, Route, Switch, Redirect } from 'wouter';
 import { useHashLocation } from 'wouter/use-hash-location';
+import './history';
 import { queryClient, useHealth } from '../api/queries';
 import { resolvedTheme, usePreferences } from '../state/preferences';
 import { Spinner, Toasts, Notice } from '../ui';
@@ -72,7 +73,7 @@ export function App() {
             <Suspense fallback={<div className="grid flex-1 place-items-center"><Spinner label="Loading" /></div>}>
               <Switch>
                 <Route path="/" component={DashboardPage} />
-                <Route path="/setup/:projectId">{(params) => <SetupPage key={params.projectId} projectId={params.projectId} />}</Route>
+                <Route path="/setup/:projectId/:step?">{(params) => <SetupPage key={params.projectId} projectId={params.projectId} step={params.step} />}</Route>
                 <Route path="/simulations/:id/:tab?">{(params) => <SimulationPage key={params.id} id={params.id} tab={params.tab} />}</Route>
                 <Route path="/batches/:id">{(params) => <BatchPage id={params.id} />}</Route>
                 <Route path="/compare" component={ComparePage} />

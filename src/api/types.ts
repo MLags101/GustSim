@@ -22,14 +22,30 @@ export interface Patch { name: string; group: number; triangles: number }
 export interface Geometry {
   id: string; parent_id: string | null; filename: string; sha256: string; units: string; units_confirmed: boolean;
   bounds: [Vec3, Vec3]; dimensions: Vec3; triangles: number; vertices: number; patches: Patch[]; parts?: Part[];
-  operations: any[]; diagnostics: Record<string, any>; geometry_fidelity?: 'wrapped' | 'imported'; wrap?: { detail?: string };
+  operations: any[]; diagnostics: Record<string, any> & { openings?: Opening[]; open_loops?: OpenLoop[] };
+  geometry_fidelity?: 'imported' | 'wrapped' | 'simplified' | 'morphed';
+  /** `components`: only these were rebuilt. `lost_components`: not on the outer surface any more. */
+  wrap?: { detail?: string; components?: string[]; lost_components?: string[]; wrap_resolution_m?: number };
+  simplified?: { source_triangles: number; triangles: number; detail: string };
+  import_report?: { warnings: string[]; skipped: { name: string; reason: string }[]; healed: { name: string; how: string }[] };
+  /** What "Fix automatically" did, in order (backend geometry.fix_automatically). */
+  auto_fix?: FixStep[];
+  /** Surfaces are grouped by component, and the CAD faces can be shown again (split_parts). */
+  cad_faces_available?: boolean;
   /** Mesh formats carry no units: set when the size is implausible under the chosen unit. */
   unit_hint?: { size_m: number; units: string; suggest: string | null; scale: number | null; detail: string } | null;
   patch_mapping?: Record<string, string[]>; cad_valid?: boolean; sample?: string;
   /** Demo models carry a ready setup (intent fields and overrides) the setup page starts from. */
   sample_setup?: { intent?: Record<string, unknown>; overrides?: Record<string, unknown> };
 }
-export interface SceneData { points: number[]; polys: number[]; groups: number[]; patches?: { name: string; group: number }[] }
+/** A hole in the surface, widest first. `loop` is its index in `open_loops`, or null when its edges
+ *  do not form one ring; only planar rings can be capped. */
+export interface Opening { loop: number | null; center: Vec3; size_m: number; width_m: number; planar: boolean; edges: number; patches: string[] }
+export interface OpenLoop { id: number; vertices: number[]; center: Vec3; normal: Vec3; planar: boolean }
+export interface FixStep { step: 'clean' | 'sew' | 'cap' | 'wrap_component' | 'check' | 'wrap'; component?: string; removed_triangles?: number; open_edges?: [number, number] | number; widest_opening_m?: number; failed?: string; openings?: number; reason?: string }
+/** Display geometry as typed arrays. Points are relative to `center`, so single precision keeps
+ *  small features of a model that lies far from the origin. */
+export interface SceneData { center: Vec3; points: Float32Array; triangles: Uint32Array; groups: Int32Array; patches: { name: string; group: number }[] }
 
 export type RunStatus = 'queued' | 'running' | 'generating' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export interface Run {
@@ -39,7 +55,7 @@ export interface Run {
   configuration_id?: string | null; progress?: { percent: number; label: string; basis: string; convergence?: any };
 }
 
-export interface StatusBlock { geometry: string; execution: string; numerical: string; validation: string; physics_maturity: 'core' | 'experimental' }
+export interface StatusBlock { geometry: string; open_surface?: boolean; execution: string; numerical: string; validation: string; physics_maturity: 'core' | 'experimental' }
 export type SimulationStatus = 'queued' | 'meshing' | 'awaiting_review' | 'solving' | 'postprocessing' | 'completed' | 'failed' | 'cancelled';
 export type StudyPath = 'flow.speed' | 'flow.alpha_deg' | 'flow.beta_deg' | 'environment.ride_height_m' | 'rotation.rpm' | 'mesh.tier';
 export interface BatchSummary { id: string; name: string; created: number; kind: string }
@@ -113,7 +129,9 @@ export interface Forces {
     /** Compressible runs: the free-stream state the coefficients refer to. */
     mach?: number; regime?: string; pressure_pa?: number; temperature_k?: number; speed_of_sound_m_s?: number; altitude_m?: number | null };
   frontal_area_m2: number | null;
-  parts: { name: string; group: string; patches: string[]; wind: Record<string, number>; object: Record<string, number>; cd_contribution: number | null; share_of_drag: number | null }[];
+  parts: { name: string; group: string; patches: string[]; wind: Record<string, number>; object: Record<string, number>; cd_contribution: number | null; share_of_drag: number | null;
+    /** About the reference origin, in N·m; packages made before part moments have none. */
+    moment_nm?: { wind: Record<string, number>; object: Record<string, number> } | null }[];
   parts_sum_check: { residual_fraction: number; ok: boolean; note: string } | null;
   speed_curve: { assumption: string; points: { speed_m_s: number; drag_n: number; power_w: number }[] } | null;
   unavailable: Record<string, string>;
@@ -144,7 +162,7 @@ export interface TierEstimate {
 export interface Estimate { basis: string; samples: number; current: TierEstimate; tiers: TierEstimate[]; refinement_boxes: { name: string; min: Vec3; max: Vec3; level: number; cell_size_m: number }[]; surface_cell_m: number; first_layer_m: number; note: string }
 
 export interface CapabilityInfo { label: string; kind: string; maturity: string; gates: Record<string, string>; available: boolean | null; reason: string | null }
-export interface Capabilities { physics: Record<string, CapabilityInfo>; lanes: Record<string, { online: boolean }>; features: { async_import: boolean; formats: string[] } }
+export interface Capabilities { physics: Record<string, CapabilityInfo>; lanes: Record<string, { online: boolean }>; features: { async_import: boolean; formats: string[]; max_upload_mb?: number; max_triangles?: number } }
 /** Compute worker hardware (backend/gustsim/hardware.py). */
 export interface Hardware { physical_cores: number; logical_cpus: number; cpu_quota: number | null; post_cpus: number; recommended_processes: number; gpu_devices: string[] }
 export interface Health { version: string; openfoam_version: string; worker: { online: boolean; active_run: string | null; lanes: Record<string, { online: boolean; active_run: string | null; capabilities?: { hardware?: Hardware } }> }; cad_available: boolean; async_import: boolean }

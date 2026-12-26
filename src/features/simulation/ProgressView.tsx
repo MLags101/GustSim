@@ -6,8 +6,10 @@ import { post } from '../../api/client';
 import { isActive, useMonitor, useRun, useRunEvents } from '../../api/queries';
 import type { Finding, Run, Simulation } from '../../api/types';
 import { SeriesChart } from '../../charts/SeriesChart';
-import { Badge, Card, Check as CheckBox, Notice, ProgressBar, cx, significant, toast } from '../../ui';
-import { ViewerFrame } from '../../viewer/ViewerFrame';
+import { Badge, Card, Check as CheckBox, Notice, ProgressBar, Spinner, cx, significant, toast } from '../../ui';
+import { usePreferences } from '../../state/preferences';
+import { displayUnit, type UnitSystem } from '../../lib/units';
+import { MeshPreview, leakCheck } from './MeshPreview';
 import { meshOwner } from './status';
 
 const ITERATING = ['solve_startup', 'solve', 'transient', 'sliding', 'free_surface', 'adjoint_decompose', 'adjoint'];
@@ -43,13 +45,14 @@ export function StageTimeline({ simulation }: { simulation: Simulation }) {
 function MeshEvidence({ run }: { run: Run }) {
   const summary = run.result?.mesh_summary || {};
   const m = summary.mesh_metrics || {};
-  const coverage = summary.layer_coverage;
+  const coverage = summary.layer_coverage, leaks = leakCheck(run);
   const rows: [string, string][] = [
     ['Cells', significant(run.result?.cell_count, 6)],
     ['Max non-orthogonality', m.max_non_orthogonality != null ? `${significant(m.max_non_orthogonality, 3)}°` : '—'],
     ['Max skewness', significant(m.max_skewness, 3)],
     ['Near-wall layers achieved', coverage ? `${significant(coverage.mean_layers, 3)} average (worst ${significant(coverage.min_layers, 3)})` : '—'],
     ['Meshing', summary.method === 'parallel' ? 'Parallel' : summary.method === 'serial_fallback' ? 'Serial (parallel failed)' : summary.method === 'reused' ? 'Reused reviewed mesh' : 'Serial'],
+    ...(leaks ? [['Leak check', leaks.components.length ? `Flow inside ${leaks.components.length} part${leaks.components.length === 1 ? '' : 's'}` : leaks.status === 'pass' ? 'No flow inside the parts' : 'Not conclusive'] as [string, string]] : []),
   ];
   return <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">{rows.map(([k, v]) => <div key={k} className="flex justify-between gap-2 border-b border-line py-1"><dt className="text-muted">{k}</dt><dd className="font-medium tabular-nums">{v}</dd></div>)}</dl>;
 }
@@ -59,7 +62,6 @@ function MeshReview({ simulation, mesh }: { simulation: Simulation; mesh: Run })
   const reviews = findings.filter((f) => f.status === 'review');
   const blocking = findings.filter((f) => ['fail', 'unavailable'].includes(f.status));
   const [acknowledged, setAcknowledged] = useState(false);
-  const [plane, setPlane] = useState('mesh-preview.vtp');
   const client = useQueryClient();
   const owner = meshOwner(simulation);
   async function proceed() {
@@ -68,12 +70,7 @@ function MeshReview({ simulation, mesh }: { simulation: Simulation; mesh: Run })
   }
   return <Card title="Check the mesh" actions={<Badge tone="warn">Waiting for your review</Badge>}>
     <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
-      <div className="space-y-2">
-        <ViewerFrame className="h-80 rounded-xl border border-line" bounds={null}
-          layers={[{ id: 'mesh', url: `/api/runs/${mesh.id}/files/${plane}`, edges: true, color: [0.8, 0.85, 0.9] }]} />
-        <div className="flex flex-wrap gap-1">{[['mesh-preview.vtp', 'Section Y'], ['mesh-section-x.vtp', 'Section X'], ['mesh-section-z.vtp', 'Section Z'], ['mesh-exterior.vtp', 'Outer surface']].map(([file, label]) =>
-          <button key={file} className={cx('btn-ghost btn-sm', plane === file && 'bg-surface-3')} onClick={() => setPlane(file)}>{label}</button>)}</div>
-      </div>
+      <MeshPreview simulation={simulation} mesh={mesh} />
       <div className="space-y-3">
         <MeshEvidence run={mesh} />
         <ul className="space-y-1.5">{findings.filter((f) => f.status !== 'pass').map((f) => <li key={f.code} className="text-sm"><span className={cx('mr-1.5 text-xs font-bold uppercase', f.status === 'review' ? 'text-warning' : f.status === 'fail' ? 'text-danger' : 'text-muted')}>{f.status}</span>{f.detail}</li>)}</ul>
@@ -88,22 +85,49 @@ function MeshReview({ simulation, mesh }: { simulation: Simulation; mesh: Run })
   </Card>;
 }
 
+/** A leak ends the mesh run before anything is solved: show where, and what to do about it. */
+function LeakCard({ simulation, mesh }: { simulation: Simulation; mesh: Run }) {
+  return <Card title="Flow got inside the model" actions={<Badge tone="bad">Nothing was solved</Badge>}>
+    <div className="grid gap-4 lg:grid-cols-[1fr_22rem]">
+      {mesh.result?.mesh_available ? <MeshPreview simulation={simulation} mesh={mesh} /> : <p className="hint">This attempt has no mesh preview.</p>}
+      <div className="space-y-3 text-sm text-ink-2">
+        <p>The mesh has fluid cells inside parts that should be solid, so the loads would be wrong. Trying again with the same setup gives the same leak.</p>
+        <ul className="list-disc space-y-1 pl-4">
+          <li>Close the openings in the Model step: Fix automatically, cap or wrap.</li>
+          <li>If the part is open on purpose, choose “Allow flow inside open parts” there.</li>
+          <li>If there is no real gap, use a finer mesh.</li>
+        </ul>
+        {simulation.project_id && <Link href={`/setup/${simulation.project_id}`} className="btn-primary w-full"><Pencil size={15} />Edit setup</Link>}
+      </div>
+    </div>
+  </Card>;
+}
+
+/** A monitored load as the API names it (drag_n, torque_nm): its label and display unit. */
+export function monitored(field: string, units: UnitSystem) {
+  const moment = field.endsWith('_nm'), { label: unit, factor } = displayUnit(moment ? 'N·m' : 'N', units);
+  return { name: field.replace(/_nm?$/, '').replaceAll('_', ' '), unit, factor };
+}
+
 function LiveCharts({ runId, live }: { runId: string; live: boolean }) {
   const monitor = useMonitor(runId, live);
+  const units = usePreferences((s) => s.units);
   const [convergence, setConvergence] = useState<any>(null);
   useRunEvents(runId, (event) => { if (event.type === 'convergence') setConvergence(event); });
   const data = monitor.data;
   const residualFields = useMemo(() => [...new Set((data?.residuals || []).flatMap((r) => Object.keys(r)).filter((k) => k !== 'iteration'))], [data]);
   const forceFields = useMemo(() => [...new Set((data?.forces || []).flatMap((r) => Object.keys(r)).filter((k) => k !== 'iteration'))], [data]);
+  if (monitor.isPending) return <Spinner label="Loading the solver history" />;
   if (!data?.forces.length && !data?.residuals.length) return <p className="hint">Charts appear when the solver writes its first iterations.</p>;
-  const state = convergence || data?.convergence;
+  // Events replay from the start, so once the run has ended the stored verdict is the current one.
+  const state = (live && convergence) || data?.convergence || convergence;
   const start = state?.averaging_start ?? state?.averaging?.start;
   return <div className="space-y-4">
     {state && <Notice tone={state.state === 'converged' ? 'good' : state.state === 'runaway' ? 'bad' : 'active'}>
-      {state.message || (state.state === 'averaging' ? `Convergence detected at iteration ${start}; averaging the loads.` : 'Searching for load convergence; the solve stops early once loads settle.')}
+      {state.message || (state.state === 'averaging' ? `Convergence detected at iteration ${start}; averaging the loads.` : state.state === 'converged' ? 'Load convergence detected.' : state.state === 'runaway' ? 'The loads ran away.' : 'Searching for load convergence; the solve stops early once loads settle.')}
     </Notice>}
     <div className="grid gap-4 xl:grid-cols-2">
-      <SeriesChart title="Monitored loads" yLabel="N" series={forceFields.map((f) => ({ name: f.replace('_n', '').replace('_', ' '), values: data!.forces.filter((r) => r[f] != null).map((r) => [r.iteration, r[f]] as [number, number]) }))}
+      <SeriesChart title="Monitored loads" yLabel={[...new Set(forceFields.map((f) => monitored(f, units).unit))].join(', ')} series={forceFields.map((f) => { const { name, factor } = monitored(f, units); return { name, values: data!.forces.filter((r) => r[f] != null).map((r) => [r.iteration, r[f] * factor] as [number, number]) }; })}
         band={start != null ? { start, end: Math.max(...data!.forces.map((r) => r.iteration)), label: 'averaging window' } : null} />
       <SeriesChart title="Residuals" log yLabel="Initial residual" series={residualFields.map((f) => ({ name: f, values: data!.residuals.filter((r) => r[f] != null && r[f] > 0).map((r) => [r.iteration, r[f]] as [number, number]) }))} />
     </div>
@@ -118,6 +142,7 @@ export function ProgressView({ simulation }: { simulation: Simulation }) {
   const meshRun = useRun(simulation.status === 'awaiting_review' ? (mesh?.id || simulation.current_run_id) : null);
   const client = useQueryClient();
   const failed = simulation.status === 'failed';
+  const leaked = failed && leakCheck(run)?.status === 'fail';
   const solveRunning = run?.kind === 'solve' && isActive(run.status);
   async function cancel() { try { await post(`/simulations/${simulation.id}/cancel`); client.invalidateQueries({ queryKey: ['simulation'] }); } catch (e) { toast.error(e); } }
   // Iterating stages that can stop early and keep their current solution (worker.STOPPABLE).
@@ -146,12 +171,13 @@ export function ProgressView({ simulation }: { simulation: Simulation }) {
             title="Write the current iteration, skip any remaining iterating stages and package the results. The run is reported as stopped by you, not as converged.">
             <StopCircle size={13} />{stopping ? 'Stopping…' : 'Stop and use current results'}</button>}
           {(isActive(simulation.status) || simulation.status === 'awaiting_review') && <button className="btn-secondary btn-sm" onClick={cancel}><Square size={13} />Cancel</button>}
-          {failed && <button className="btn-primary btn-sm" onClick={retry}><RotateCcw size={13} />Retry as a new attempt</button>}
-          {(failed || simulation.status === 'awaiting_review') && simulation.project_id && <Link href={`/setup/${simulation.project_id}`} className="btn-secondary btn-sm" title="Opens the draft this was launched from. This simulation keeps its own settings; launching again makes a new one."><Pencil size={13} />Edit setup</Link>}
+          {failed && <button className={cx(leaked ? 'btn-secondary' : 'btn-primary', 'btn-sm')} onClick={retry}><RotateCcw size={13} />Retry as a new attempt</button>}
+          {((failed && !leaked) || simulation.status === 'awaiting_review') && simulation.project_id && <Link href={`/setup/${simulation.project_id}`} className="btn-secondary btn-sm" title="Opens the draft this was launched from. This simulation keeps its own settings; launching again makes a new one."><Pencil size={13} />Edit setup</Link>}
         </div>
       </div>
     </Card>
     {simulation.status === 'awaiting_review' && meshRun.data && <MeshReview simulation={simulation} mesh={meshRun.data} />}
+    {leaked && <LeakCard simulation={simulation} mesh={run!} />}
     {(solveRunning || run?.kind === 'solve') && <Card title="Solver"><LiveCharts runId={run!.id} live={solveRunning} /></Card>}
     <Card title="Log" actions={run && <span className="hint">{run.kind} · attempt {run.attempt || 1}</span>}>
       <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-surface-3 p-3 font-mono text-[11px] leading-relaxed text-ink-2" aria-live="polite">{log.join('\n') || 'No log output yet.'}</pre>

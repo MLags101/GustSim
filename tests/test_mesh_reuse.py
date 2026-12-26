@@ -48,3 +48,14 @@ def test_case_export_leaves_out_the_split_copy_of_a_reconstructed_solve():
     assert 'case/100/U' in names('completed') and 'case/processor0/100/U' not in names('completed')
     assert 'case/processor0/100/U' in names('failed')
     assert 'case/processor0/100/U' in names('completed', 'transient')
+
+
+def test_parts_missing_from_the_mesh_are_reported_with_the_loads():
+    lost = {'code': 'mesh_lost_surfaces', 'status': 'review', 'detail': 'propeller'}
+    layers = {'code': 'mesh_layers', 'status': 'review', 'detail': 'thin'}
+    passed = {'code': 'mesh_budget', 'status': 'pass', 'detail': ''}
+    result = {'findings': [], 'numerical_status': 'checks_passed'}
+    worker.report_mesh_concerns(result, {'findings': [layers, passed]})
+    assert result['findings'] == [layers] and result['numerical_status'] == 'checks_passed'
+    worker.report_mesh_concerns(result, {'findings': [lost]})
+    assert result['findings'][-1] == lost and result['numerical_status'] == 'review_required'

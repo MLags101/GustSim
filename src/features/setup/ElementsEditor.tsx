@@ -3,10 +3,12 @@ import { CircleDot, Fan, Plus, Spline, Trash2, Waves, Wind } from 'lucide-react'
 import { post } from '../../api/client';
 import type { Vec3 } from '../../api/types';
 import { useLatest } from '../../lib/latest';
-import { significant } from '../../lib/units';
+import { displayUnit, formatQuantity, significant } from '../../lib/units';
+import { usePreferences } from '../../state/preferences';
 import { ExperimentalBadge, NumberField, Segmented, SelectField, Spinner, Switch, VectorField, cx, toast } from '../../ui';
+import { GizmoButton } from './GizmoControls';
 import { SurfaceSelect, matchSurfaces } from './SurfaceSelect';
-import { withPatches } from './parts';
+import { surfaceLabels, withPatches } from './parts';
 import type { DesignBoxDraft, DiskElement, ElementsDraft, OpeningElement, PorousElement, SetupState, ZoneElement } from './useSetup';
 
 function ElementCard({ icon, title, children, actions }: { icon: React.ReactNode; title: string; children: React.ReactNode; actions?: React.ReactNode }) {
@@ -27,6 +29,7 @@ export function WheelsEditor({ s }: { s: SetupState }) {
   const geometry = s.geometry.data!;
   const intent = s.intent!;
   const wheels = elements.wheels || [];
+  const length = usePreferences((u) => u.units.length);
   const requests = useLatest(geometry.id);
   async function detect() {
     const current = requests.begin();
@@ -39,15 +42,15 @@ export function WheelsEditor({ s }: { s: SetupState }) {
       const detected = found.candidates.map((c: any, i: number) => ({ name: `wheel${i + 1}`, patches: c.patches, center: c.center, axis: c.axis, radius: c.radius, rotating: true }));
       set({ wheels: detected });
       s.setOverrides({ front_axle: found.front_axle || null, rear_axle: found.rear_axle || null });
-      toast.success(`${found.candidates.length} wheels found${found.wheelbase_m ? `, wheelbase ${significant(found.wheelbase_m, 3)} m` : ''}.`);
+      toast.success(`${found.candidates.length} wheels found${found.wheelbase_m ? `, wheelbase ${formatQuantity('length', found.wheelbase_m, length, 3)}` : ''}.`);
     } catch (e) { if (current()) toast.error(e); } finally { setBusy(false); }
   }
   return <ElementCard icon={<CircleDot size={16} />} title="Rotating wheels" actions={<button className="btn-secondary btn-sm" disabled={busy || intent.ground === 'none' || !intent.ground} onClick={detect}>{busy ? <Spinner label="Detecting" /> : 'Detect wheels'}</button>}>
-    {(intent.ground || 'none') === 'none' ? <p className="hint">Choose “On ground” under Simulation type to add wheels.</p>
+    {(intent.ground || 'none') === 'none' ? <p className="hint">Choose “On ground” under Situation to add wheels.</p>
       : !wheels.length ? <p className="hint">Wheels spin so the tyre contact moves with the ground. Detection looks for round, flat parts with a sideways axle touching the ground.</p>
       : <ul className="space-y-1.5">{wheels.map((w, i) => <li key={w.name} className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={w.rotating} aria-label={`${w.name} rotates`} onChange={(e) => set({ wheels: wheels.map((x, j) => (j === i ? { ...x, rotating: e.target.checked } : x)) })} />
-        <span className="font-medium">{w.name}</span><span className="text-muted">r = {significant(w.radius, 3)} m · {w.patches.length} surfaces · at ({w.center.map((v) => significant(v, 3)).join(', ')})</span>
+        <span className="font-medium">{w.name}</span><span className="text-muted">r = {formatQuantity('length', w.radius, length, 3)} · {w.patches.length} surfaces · at {w.center.map((v) => formatQuantity('length', v, length, 3)).join(', ')}</span>
         <button className="ml-auto text-muted hover:text-danger" aria-label={`Remove ${w.name}`} onClick={() => set({ wheels: wheels.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
       </li>)}</ul>}
     {s.overrides.front_axle && <p className="hint">Front and rear axles found: lift is split between them in the results.</p>}
@@ -77,20 +80,21 @@ export function RadiatorsEditor({ s }: { s: SetupState }) {
     {!list.length && <p className="hint">A radiator resists the flow like a heat exchanger. Give two measured points (air speed through it, pressure drop) and its box.</p>}
     {list.map((p, i) => <div key={i} className="space-y-3 rounded-lg bg-surface-2 p-3">
       <div className="flex items-center gap-2"><input className="input py-1 text-sm" aria-label="Radiator name" value={p.name} onChange={(e) => update(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') || 'radiator' })} />
+        <GizmoButton s={s} id={`porous:${i}`} name={p.name} />
         <button className="text-muted hover:text-danger" aria-label="Remove radiator" onClick={() => set({ porous: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button></div>
-      <VectorField label="Centre · m" value={p.center} onChange={(center) => update(i, { center })} />
+      <VectorField length label="Centre" value={p.center} onChange={(center) => update(i, { center })} />
       <VectorField label="Flow-through direction" value={p.axis} onChange={(axis) => update(i, { axis })} />
       <div className="grid grid-cols-3 gap-2">
-        <NumberField label="Width · m" value={p.width_m} onChange={(width_m) => update(i, { width_m })} />
-        <NumberField label="Height · m" value={p.height_m} onChange={(height_m) => update(i, { height_m })} />
-        <NumberField label="Depth · m" value={p.thickness_m} onChange={(thickness_m) => update(i, { thickness_m })} />
+        <NumberField quantity="length" label="Width" value={p.width_m} onChange={(width_m) => update(i, { width_m })} />
+        <NumberField quantity="length" label="Height" value={p.height_m} onChange={(height_m) => update(i, { height_m })} />
+        <NumberField quantity="length" label="Depth" value={p.thickness_m} onChange={(thickness_m) => update(i, { thickness_m })} />
       </div>
       <div className="grid grid-cols-2 gap-2">{[0, 1].map((k) => <div key={k} className="grid grid-cols-2 gap-2">
-        <NumberField label={`Speed ${k + 1} · m/s`} value={p.curve[k][0]} onChange={(v) => update(i, { curve: p.curve.map((c, j) => (j === k ? [v, c[1]] : c)) as PorousElement['curve'] })} />
-        <NumberField label={`Δp ${k + 1} · Pa`} value={p.curve[k][1]} onChange={(v) => update(i, { curve: p.curve.map((c, j) => (j === k ? [c[0], v] : c)) as PorousElement['curve'] })} />
+        <NumberField quantity="speed" label={`Speed ${k + 1}`} value={p.curve[k][0]} onChange={(v) => update(i, { curve: p.curve.map((c, j) => (j === k ? [v, c[1]] : c)) as PorousElement['curve'] })} />
+        <NumberField quantity="pressure" label={`Δp ${k + 1}`} value={p.curve[k][1]} onChange={(v) => update(i, { curve: p.curve.map((c, j) => (j === k ? [c[0], v] : c)) as PorousElement['curve'] })} />
       </div>)}</div>
       {fit[p.name]?.error ? <p className="text-xs text-danger">{fit[p.name].error}</p>
-        : fit[p.name] ? <p className="hint">Fitted Darcy–Forchheimer: d = {significant(fit[p.name].d, 3)} 1/m², f = {significant(fit[p.name].f, 3)} 1/m (Δp = {significant(fit[p.name].a, 3)}·v + {significant(fit[p.name].b, 3)}·v²).</p> : null}
+        : fit[p.name] ? <p className="hint">Fitted Darcy–Forchheimer: d = {significant(fit[p.name].d, 3)} 1/m², f = {significant(fit[p.name].f, 3)} 1/m (Δp = {significant(fit[p.name].a, 3)}·v + {significant(fit[p.name].b, 3)}·v² in SI units).</p> : null}
     </div>)}
   </ElementCard>;
 }
@@ -117,6 +121,7 @@ export function DisksEditor({ s }: { s: SetupState }) {
   }
   const center = geometry.bounds[0].map((v, i) => (v + geometry.bounds[1][i]) / 2) as Vec3;
   const size = Math.max(...geometry.bounds[1].map((v, i) => v - geometry.bounds[0][i]));
+  const force = usePreferences((u) => u.units.force);
   const total = list.reduce((sum, d) => sum + (d.thrust_n || 0), 0);
   return <ElementCard icon={<Fan size={16} />} title="Propellers (actuator disks)" actions={<>
     <button className="btn-secondary btn-sm" disabled={busy} onClick={detect}>{busy ? <Spinner label="Detecting" /> : 'Detect motors'}</button>
@@ -125,15 +130,16 @@ export function DisksEditor({ s }: { s: SetupState }) {
     {reason && <p className="text-xs text-warning">{reason}</p>}
     {list.map((d, i) => <div key={i} className="space-y-3 rounded-lg bg-surface-2 p-3">
       <div className="flex items-center gap-2"><input className="input py-1 text-sm" aria-label="Disk name" value={d.name} onChange={(e) => update(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') || 'motor' })} />
+        <GizmoButton s={s} id={`actuator_disks:${i}`} name={d.name} />
         <button className="text-muted hover:text-danger" aria-label="Remove disk" onClick={() => set({ actuator_disks: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button></div>
-      <VectorField label="Centre · m" value={d.center} onChange={(center) => update(i, { center })} />
+      <VectorField length label="Centre" value={d.center} onChange={(center) => update(i, { center })} />
       <VectorField label="Thrust direction (on the vehicle)" value={d.axis} onChange={(axis) => update(i, { axis })} />
       <div className="grid grid-cols-2 gap-2">
-        <NumberField label="Diameter · m" value={d.diameter_m} min={0.001} onChange={(diameter_m) => update(i, { diameter_m })} />
-        <NumberField label="Thrust · N" value={d.thrust_n} min={0} onChange={(thrust_n) => update(i, { thrust_n })} />
+        <NumberField quantity="length" label="Diameter" value={d.diameter_m} min={0.001} onChange={(diameter_m) => update(i, { diameter_m })} />
+        <NumberField quantity="force" label="Thrust" value={d.thrust_n} min={0} onChange={(thrust_n) => update(i, { thrust_n })} />
       </div>
     </div>)}
-    {list.length > 0 && <p className="hint">Total thrust {significant(total, 3)} N. Uniform loading without swirl; a forward-flight trim (Launch → batch) finds the attitude and thrusts that hold the weight.</p>}
+    {list.length > 0 && <p className="hint">Total thrust {formatQuantity('force', total, force, 3)}. Uniform loading without swirl; a forward-flight trim (Launch → batch) finds the attitude and thrusts that hold the weight.</p>}
   </ElementCard>;
 }
 
@@ -146,15 +152,17 @@ const OPENING_KINDS: { value: OpeningElement['kind']; label: string; unit: strin
 export function OpeningsEditor({ s }: { s: SetupState }) {
   const [elements, set] = useElements(s);
   const list = elements.openings || [];
+  const units = usePreferences((u) => u.units);
   const geometry = s.geometry.data!;
   const free = useMemo(() => { const taken = new Set(list.map((o) => o.patch)); return geometry.patches.flatMap((p) => (taken.has(p.name) ? [] : [p.name])); }, [geometry, elements.openings]);
+  const labels = useMemo(() => surfaceLabels(geometry), [geometry]);
   const update = (i: number, change: Partial<OpeningElement>) => set({ openings: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
   return <ElementCard icon={<Wind size={16} />} title="Flow openings" actions={<button className="btn-secondary btn-sm" disabled={!free.length} onClick={() => set({ openings: [...list, { patch: free[0], kind: 'outflow_flow_rate', value: 0.05 }] })}><Plus size={13} />Add</button>}>
     {!list.length && <p className="hint">Intakes, grilles and exhausts: a surface of the model where air leaves or enters with a set flow, speed or pressure. Openings are excluded from the measured walls.</p>}
-    {list.map((o, i) => { const unit = OPENING_KINDS.find((k) => k.value === o.kind)?.unit; return <div key={i} className="grid grid-cols-[1fr_1fr_7rem_auto] items-end gap-2">
-      <SurfaceSelect label="Surface" value={o.patch} onChange={(patch) => update(i, { patch })} names={[o.patch, ...free]} />
+    {list.map((o, i) => { const { label: unit, factor } = displayUnit(OPENING_KINDS.find((k) => k.value === o.kind)?.unit, units); return <div key={i} className="grid grid-cols-[1fr_1fr_7rem_auto] items-end gap-2">
+      <SurfaceSelect label="Surface" value={o.patch} onChange={(patch) => update(i, { patch })} names={[o.patch, ...free]} labels={labels} />
       <SelectField label="Condition" value={o.kind} onChange={(kind) => update(i, { kind })} options={OPENING_KINDS.map(({ value, label }) => ({ value, label }))} />
-      <NumberField label={unit || ''} value={o.value} onChange={(value) => update(i, { value })} />
+      <NumberField label={unit} value={o.value * factor} onChange={(value) => update(i, { value: value / factor })} />
       <button className="mb-2 text-muted hover:text-danger" aria-label="Remove opening" onClick={() => set({ openings: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
     </div>; })}
   </ElementCard>;
@@ -163,6 +171,7 @@ export function OpeningsEditor({ s }: { s: SetupState }) {
 export function RotorsEditor({ s }: { s: SetupState }) {
   const [elements, set] = useElements(s);
   const list = elements.rotating_zones || [];
+  const length = usePreferences((u) => u.units.length);
   const intent = s.intent!;
   const geometry = s.geometry.data!;
   const [patches, setPatches] = useState<string[]>([]);
@@ -197,10 +206,11 @@ export function RotorsEditor({ s }: { s: SetupState }) {
   const update = (i: number, change: Partial<ZoneElement>) => set({ rotating_zones: list.map((x, j) => (j === i ? { ...x, ...change } : x)) });
   return <ElementCard icon={<Fan size={16} />} title="Additional rotors">
     {list.map((z, i) => <div key={i} className="space-y-2 rounded-lg bg-surface-2 p-3">
-      <div className="flex items-center gap-2 text-sm"><span className="font-semibold">{z.name}</span><span className="text-muted">{z.patches.length} surfaces · region r {significant(z.radius, 3)} m</span>
-        <button className="ml-auto text-muted hover:text-danger" aria-label={`Remove ${z.name}`} onClick={() => set({ rotating_zones: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button></div>
+      <div className="flex items-center gap-2 text-sm"><span className="font-semibold">{z.name}</span><span className="text-muted">{z.patches.length} surfaces · region radius {formatQuantity('length', z.radius, length, 3)}</span>
+        <span className="ml-auto" /><GizmoButton s={s} id={`rotating_zones:${i}`} name={z.name} />
+        <button className="text-muted hover:text-danger" aria-label={`Remove ${z.name}`} onClick={() => set({ rotating_zones: list.filter((_, j) => j !== i) })}><Trash2 size={14} /></button></div>
       <div className="grid grid-cols-2 gap-2"><NumberField label="RPM (signed)" value={z.rpm} onChange={(rpm) => update(i, { rpm })} /><VectorField label="Axis" value={z.axis} onChange={(axis) => update(i, { axis })} /></div>
-      <VectorField label="Centre · m" value={z.origin} onChange={(origin) => update(i, { origin })} />
+      <VectorField length label="Centre" value={z.origin} onChange={(origin) => update(i, { origin })} />
     </div>)}
     <details><summary className="cursor-pointer text-sm font-semibold text-ink-2">Add another rotor</summary>
       <p className="hint my-2">Tick its surfaces (not already rotating), then fit a region around them. Rotating regions must not overlap.</p>
@@ -238,10 +248,11 @@ export function DesignEditor({ s }: { s: SetupState }) {
       </div>
       {boxes.map((box, i) => <div key={i} className="space-y-2 rounded-lg bg-surface-2 p-3">
         <div className="flex items-center gap-2 text-sm"><span className="font-semibold">{box.name}</span>
-          <button className="ml-auto text-muted hover:text-danger" aria-label={`Remove ${box.name}`} onClick={() => setBoxes(boxes.filter((_, j) => j !== i))}><Trash2 size={14} /></button></div>
-        <VectorField label="Centre · m" value={box.center} onChange={(center) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, center } : b)))} />
-        <VectorField label="Size · m" value={box.dimensions} onChange={(dimensions) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, dimensions } : b)))} />
-        <NumberField label="Maximum move · m" value={box.max_displacement_m} min={0.0001} step={0.001} onChange={(max_displacement_m) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, max_displacement_m } : b)))} />
+          <span className="ml-auto" /><GizmoButton s={s} id={`design_boxes:${i}`} name={box.name} />
+          <button className="text-muted hover:text-danger" aria-label={`Remove ${box.name}`} onClick={() => setBoxes(boxes.filter((_, j) => j !== i))}><Trash2 size={14} /></button></div>
+        <VectorField length label="Centre" value={box.center} onChange={(center) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, center } : b)))} />
+        <VectorField length label="Size" value={box.dimensions} onChange={(dimensions) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, dimensions } : b)))} />
+        <NumberField quantity="length" label="Maximum move" value={box.max_displacement_m} min={0.0001} step={0.001} onChange={(max_displacement_m) => setBoxes(boxes.map((b, j) => (j === i ? { ...b, max_displacement_m } : b)))} />
       </div>)}
       <button className="btn-secondary btn-sm" onClick={addBox}><Plus size={13} />Add a design box</button>
       {!boxes.length && <p className="hint">No design box: the run still writes the sensitivity map, and does not move the shape.</p>}

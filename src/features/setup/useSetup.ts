@@ -5,6 +5,7 @@ import { qk, useCapabilities, useEstimate, useGeometry, useHealth, useProject, u
 import type { Geometry, Project, SceneData, Spec, ValidationReport, Vec3 } from '../../api/types';
 import { Autosaver, type SaveState } from '../../lib/autosave';
 import { configurationKey } from '../../lib/configurationKey';
+import type { GizmoId } from './gizmos';
 import { reviseWorkspace, type RevisionResult } from './revision';
 
 export type UseCase = 'aerodynamics' | 'propeller' | 'pipe';
@@ -41,6 +42,8 @@ export interface Overrides {
   mesh?: { base_cells?: number; surface_level?: number; feature_level?: number; layers?: number; max_cells?: number; body_level?: number };
   elements?: ElementsDraft; front_axle?: Vec3 | null; rear_axle?: Vec3 | null; design?: DesignDraft;
   time?: TimeDraft;
+  /** Mesh a model with openings instead of refusing it (spec.mesh.open_surfaces, objects only). */
+  open_surfaces?: 'as_is' | 'flow_through';
   /** Experimental: stop the solve once the forces have converged (spec.convergence.enabled). */
   early_stop?: boolean;
 }
@@ -53,19 +56,17 @@ export interface SetupWorkspace { version: 2; geometry_id: string; intent?: Inte
 }
 
 export function patchCentroids(scene: SceneData | undefined): Record<string, Vec3> {
-  if (!scene?.patches) return {};
+  if (!scene) return {};
   const sums = new Map<number, [number, number, number, number]>();
-  for (let i = 0, cell = 0; i < scene.polys.length; cell++) {
-    const count = scene.polys[i];
-    const group = scene.groups[cell];
-    const entry = sums.get(group) || [0, 0, 0, 0];
-    for (let k = 1; k <= count; k++) {
-      const p = scene.polys[i + k] * 3;
-      entry[0] += scene.points[p]; entry[1] += scene.points[p + 1]; entry[2] += scene.points[p + 2]; entry[3] += 1;
+  scene.groups.forEach((group, cell) => {
+    let entry = sums.get(group);
+    if (!entry) sums.set(group, entry = [0, 0, 0, 0]);
+    for (let k = 0; k < 3; k++) {
+      const p = scene.triangles[3 * cell + k] * 3;
+      for (let axis = 0; axis < 3; axis++) entry[axis] += scene.points[p + axis] + scene.center[axis];
+      entry[3] += 1;
     }
-    sums.set(group, entry);
-    i += count + 1;
-  }
+  });
   return Object.fromEntries(scene.patches.map((p) => {
     const s = sums.get(p.group) || [0, 0, 0, 1];
     return [p.name, [s[0] / s[3], s[1] / s[3], s[2] / s[3]] as Vec3];
@@ -141,6 +142,7 @@ export function applyOverrides(base: Spec, overrides: Overrides, attestation: At
   // The time-marching supersonic solver marches a fixed number of flow-throughs: no early stop.
   const earlyStop = spec.compressible?.regime === 'supersonic' ? false : overrides.early_stop ?? earlyStopDefault;
   if (earlyStop !== undefined) spec.convergence = { ...(spec.convergence || {}), enabled: earlyStop };
+  if (overrides.open_surfaces && kind === 'aerodynamics') spec.mesh.open_surfaces = overrides.open_surfaces;
   if (tier === 'custom' && overrides.mesh) Object.assign(spec.mesh, overrides.mesh, { tier: 'custom' });
   const e = elementsFor(kind, spec.environment?.ground, overrides.elements || {});
   spec.elements = { ...spec.elements, ...e };
@@ -263,8 +265,12 @@ export function useSetup(projectId: string) {
   const reviewNeeded = !!report?.findings.some((f) => f.status === 'review');
   const acknowledged = !reviewNeeded || (!!report?.configuration_id && workspace?.ack === report.configuration_id);
 
-  /** Click-to-place in the 3D view: the next click on the model sets this element's position. */
-  const [placing, setPlacing] = useState<'rotor_origin' | null>(null);
+  /** Click-to-place in the 3D view: the next click on the model sets this element's position or surface. */
+  const [placing, place] = useState<'rotor_origin' | 'inlet' | 'outlet' | null>(null);
+  /** The element with drag handles in the 3D view. Only one of the two uses the pointer at a time. */
+  const [gizmo, showGizmo] = useState<GizmoId | null>(null);
+  function setPlacing(next: typeof placing) { place(next); if (next) showGizmo(null); }
+  function setGizmo(next: GizmoId | null) { showGizmo(next); if (next) place(null); }
   function update(change: Partial<SetupWorkspace>) { setWorkspace((w) => (w ? { ...w, ...change } : w)); }
   // setIntent and setElements accept a function of the current value, for changes that arrive after an await.
   function setIntent(change: Partial<Intent> | ((current: Intent) => Partial<Intent>)) {
@@ -346,7 +352,7 @@ export function useSetup(projectId: string) {
     return post(`/runs?kind=case`, spec);
   }
 
-  return { placing, setPlacing, earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewUnavailable, previewCurrent, previewKey, spec, specKey,
+  return { projectId, placing, setPlacing, gizmo, setGizmo, earlyStopMaturity, project, workspace, name, setName, geometry, scene, intent, overrides, preview, previewError, previewUnavailable, previewCurrent, previewKey, spec, specKey,
     saveState, saveNow: () => saver.current?.flush(), settled, updating, confirmable, validationError, revision, dismissRevision: () => setRevision(null),
     currentGeometryId: () => latest.current?.geometry_id, setElements,
     validation, report, estimate, attested, reviewNeeded, acknowledged, update, setIntent, setOverrides, attest, acknowledge, switchRevision, launch, launchBatch, launchMeshStudy, launchTrim, caseOnly };

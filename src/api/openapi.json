@@ -363,6 +363,69 @@
     "title": "Boundary",
     "type": "object"
    },
+   "Camera": {
+    "additionalProperties": false,
+    "properties": {
+     "focal_point": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "Focal Point",
+      "type": "array"
+     },
+     "position": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "Position",
+      "type": "array"
+     },
+     "view_up": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       },
+       {
+        "type": "number"
+       }
+      ],
+      "title": "View Up",
+      "type": "array"
+     }
+    },
+    "required": [
+     "position",
+     "focal_point",
+     "view_up"
+    ],
+    "title": "Camera",
+    "type": "object"
+   },
    "Compressible": {
     "additionalProperties": false,
     "description": "Compressible air (experimental): transonic rhoSimpleFoam or supersonic rhoCentralFoam.\n\nThe free stream is one (p, T) pair: the ISA 1976 atmosphere at `altitude_m` when given,\notherwise the explicit values. SimulationSpec copies the derived density, viscosity and\nspeed of sound into `fluid`, so coefficients, the Reynolds number and the loads all use one\nconsistent state. `inviscid` solves the Euler equations (slip walls, no viscosity); it is\nfor shock-angle checks, not for drag.",
@@ -2998,6 +3061,107 @@
     "title": "Variant",
     "type": "object"
    },
+   "VideoRequest": {
+    "additionalProperties": false,
+    "description": "An MP4 of a packaged result. `layer` is a layer id of the results manifest; an orbit also\ntakes 'streamlines' for all horizontal streamlines.",
+    "properties": {
+     "axis": {
+      "default": "x",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ],
+      "title": "Axis",
+      "type": "string"
+     },
+     "camera": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Camera"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "field": {
+      "anyOf": [
+       {
+        "pattern": "^[A-Za-z0-9_]{1,40}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Field"
+     },
+     "kind": {
+      "enum": [
+       "slice_sweep",
+       "orbit",
+       "animation"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "layer": {
+      "anyOf": [
+       {
+        "pattern": "^[A-Za-z0-9_.-]{1,60}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Layer"
+     },
+     "range": {
+      "anyOf": [
+       {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "number"
+         }
+        ],
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Range"
+     },
+     "seconds": {
+      "default": 8,
+      "maximum": 20.0,
+      "minimum": 4.0,
+      "title": "Seconds",
+      "type": "number"
+     },
+     "size": {
+      "default": "720p",
+      "enum": [
+       "720p",
+       "1080p"
+      ],
+      "title": "Size",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind"
+    ],
+    "title": "VideoRequest",
+    "type": "object"
+   },
    "ViewSpec": {
     "additionalProperties": false,
     "properties": {
@@ -5213,6 +5377,90 @@
      }
     },
     "summary": "Review Mesh"
+   }
+  },
+  "/api/runs/{identifier}/videos": {
+   "get": {
+    "description": "Videos of a run, newest first; `url` is set once the file is ready.",
+    "operationId": "list_videos_api_runs__identifier__videos_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Videos"
+   },
+   "post": {
+    "description": "Render an MP4 of the packaged result on the post lane. Follow it at /api/jobs/{id}.",
+    "operationId": "queue_video_api_runs__identifier__videos_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "identifier",
+      "required": true,
+      "schema": {
+       "title": "Identifier",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/VideoRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Queue Video"
    }
   },
   "/api/runs/{identifier}/views": {

@@ -54,6 +54,7 @@ export function draftFromSpec(spec: any, geometry: Geometry): { intent: Intent; 
   if (spec.references?.rear_axle) overrides.rear_axle = spec.references.rear_axle;
   if (spec.design?.enabled) overrides.design = { enabled: true, objective: spec.design.objective, iterations: spec.design.iterations, cycles: spec.design.cycles };
   if (spec.time?.mode === 'transient') overrides.time = spec.time;
+  if (spec.mesh?.open_surfaces && spec.mesh.open_surfaces !== 'refuse') overrides.open_surfaces = spec.mesh.open_surfaces;
   if (spec.convergence) overrides.early_stop = !!spec.convergence.enabled;
   if (intent.tier === 'custom' && spec.mesh) {
     const { base_cells, surface_level, feature_level, layers, max_cells, body_level } = spec.mesh;

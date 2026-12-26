@@ -396,6 +396,7 @@ def process_job(job,executor=None):
         notes=solve(identifier,executor,root,spec,timeout)
         with keepalive(identifier): result=quality.analyze(root,spec)
         result['findings'].extend(notes)
+        if v2:report_mesh_concerns(result,summary)
         if v2 and cell_match and not stop_reason(identifier,root):  # a stopped solve says nothing about a full one
             from .estimate import record_solve
             iterations=max([h['iteration'] for h in result.get('history',[])] or [0])
@@ -508,6 +509,16 @@ def build_mesh(identifier,executor,root,spec,timeout):
         # Bandwidth reduction speeds every later solver iteration; cell zones are kept.
         executor.run(identifier,['renumberMesh','-overwrite'],root,'renumber',timeout())
     return method
+
+# Mesh findings that limit what the loads mean. They belong with the results, not only with the mesh.
+MESH_CONCERNS=('mesh_boundaries','mesh_layers','mesh_lost_surfaces','mesh_leak','mesh_budget')
+
+def report_mesh_concerns(result,summary):
+    """Add the mesh's open review items to the results. Parts missing from the mesh make the loads
+    incomplete however well the solver converged, so they rule out 'checks passed'."""
+    concerns=[f for f in summary.get('findings',[]) if f['code'] in MESH_CONCERNS and f['status'] in ('review','fail')]
+    result['findings'].extend(dict(f) for f in concerns)
+    if any(f['code']=='mesh_lost_surfaces' for f in concerns):result['numerical_status']='review_required'
 
 MESH_LOGS=('meshing','check','mesh_diagnostics')
 

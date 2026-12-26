@@ -2,7 +2,8 @@ import { useQuery, useQueryClient, QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, isMissing } from './client';
 import { subscribeRunEvents } from './runEvents';
-import type { BatchDetail, BatchSummary, Capabilities, CompareResult, Convergence, Estimate, Forces, Geometry, Health, Insights, Manifest, MonitorData, Project, TransientStats, Run, Sample, SceneData, Simulation, Spec, ValidationReport } from './types';
+import { loadScene } from './scene';
+import type { BatchDetail, BatchSummary, Capabilities, CompareResult, Convergence, Estimate, Forces, Geometry, Health, Insights, Manifest, MonitorData, Project, TransientStats, Run, Sample, Simulation, Spec, ValidationReport } from './types';
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1, staleTime: 2000 } },
@@ -81,7 +82,7 @@ export function useGeometries() {
 }
 export function useScene(id?: string | null) {
   // Geometry revisions are immutable, so their scene never changes.
-  return useQuery({ queryKey: qk.scene(id || ''), queryFn: () => api<SceneData>(`/geometry/${id}/scene`), enabled: !!id, staleTime: Infinity, gcTime: 5 * 60_000 });
+  return useQuery({ queryKey: qk.scene(id || ''), queryFn: ({ signal }) => loadScene(id!, signal), enabled: !!id, staleTime: Infinity, gcTime: 5 * 60_000, structuralSharing: false });
 }
 export function useRun(id?: string | null) {
   return useQuery({

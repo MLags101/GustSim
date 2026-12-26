@@ -3,21 +3,25 @@ import { useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { Box, FileUp, Sparkles, UploadCloud } from 'lucide-react';
 import { post } from '../../api/client';
-import { qk, useGeometries, useSamples } from '../../api/queries';
+import { qk, useCapabilities, useGeometries, useSamples } from '../../api/queries';
 import type { Geometry } from '../../api/types';
+import { formatSize } from '../../lib/units';
+import { usePreferences } from '../../state/preferences';
 import { Dialog, LoadError, ProgressBar, Segmented, cx, toast } from '../../ui';
 import { ImportRow } from '../import/ImportTray';
-import { startSetup, useImports } from '../import/importStore';
+import { UNIT_CHOICES, importRules, startSetup, useImports } from '../import/importStore';
 
-const ACCEPT = '.step,.stp,.iges,.igs,.stl,.obj,.gltf,.glb';
+const FIDELITY: Record<string, string> = { wrapped: ' · wrapped', simplified: ' · simplified', morphed: ' · morphed' };
 
 export function NewSimulationDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const [tab, setTab] = useState<'import' | 'samples' | 'library'>('import');
-  const [units, setUnits] = useState('mm');
+  const [units, setUnits] = useState<string>('auto');
+  const length = usePreferences((s) => s.units.length);
   const [busy, setBusy] = useState('');
   const [drag, setDrag] = useState(false);
   const samples = useSamples();
   const geometries = useGeometries();
+  const rules = importRules(useCapabilities().data);
   const tasks = useImports((s) => s.tasks);
   const start = useImports((s) => s.start);
   const client = useQueryClient();
@@ -30,7 +34,7 @@ export function NewSimulationDialog({ open, onOpenChange }: { open: boolean; onO
     navigate(`/setup/${project.id}`);
   }
 
-  function upload(file: File) { void start(file, units); }
+  function upload(files: FileList | null | undefined) { if (files?.length) void start([...files], units); }
 
   async function sample(id: string, name: string) {
     setBusy(`Creating ${name}…`);
@@ -46,20 +50,20 @@ export function NewSimulationDialog({ open, onOpenChange }: { open: boolean; onO
     {busy ? <div className="space-y-3 py-10"><ProgressBar value={null} label={busy} /></div> : <>
       {tab === 'import' && <div className="space-y-4">
         {tasks.length > 0 && <div className="space-y-1.5"><ul className="space-y-1.5">{tasks.map((task) => <ImportRow key={task.id} task={task} onOpened={() => onOpenChange(false)} />)}</ul>
-          <p className="hint">You can close this window or work on another page; the import continues.</p></div>}
+          <p className="hint">You can close this window or work on another page; imports continue.</p></div>}
         <label onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-          onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files?.[0]; if (f) upload(f); }}
+          onDrop={(e) => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}
           className={cx('flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors', drag ? 'border-accent bg-accent-soft' : 'border-line-strong bg-surface-2 hover:border-accent')}
           data-tour="import-dropzone">
           <UploadCloud size={34} className="text-accent" />
-          <span className="text-base font-semibold">Drop a 3D model here or click to browse</span>
-          <span className="hint">STEP, IGES, STL, OBJ, glTF / GLB · up to 100 MB. Assemblies keep their parts, so you can pick wheels, rotors or the body later.</span>
-          <input type="file" className="sr-only" accept={ACCEPT} onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ''; }} />
+          <span className="text-base font-semibold">Drop 3D models here or click to browse</span>
+          <span className="hint">{rules.formatText} · up to {rules.limitText} each. Assemblies keep their parts, so you can pick wheels, rotors or the body later.</span>
+          <input type="file" multiple className="sr-only" accept={rules.accept} onChange={(e) => { upload(e.target.files); e.target.value = ''; }} />
         </label>
         <div className="flex flex-wrap items-center gap-3">
-          <span className="label mb-0">Units for STL / OBJ files</span>
-          <Segmented size="sm" label="Model units" value={units} onChange={setUnits} options={['mm', 'cm', 'm', 'in'].map((u) => ({ value: u, label: u }))} />
-          <span className="hint">STEP and IGES carry their own units; glTF is in metres.</span>
+          <span className="label mb-0">Units of STL, OBJ and PLY files</span>
+          <Segmented size="sm" label="Model units" value={units} onChange={setUnits} options={UNIT_CHOICES.map((u) => ({ value: u as string, label: u === 'auto' ? 'Automatic' : u }))} />
+          <span className="hint">{units === 'auto' ? 'Automatic reads them in millimetres. ' : ''}STEP and IGES carry their own units; glTF is in metres.</span>
         </div>
       </div>}
       {tab === 'samples' && <div className="grid gap-3 sm:grid-cols-2">
@@ -80,7 +84,7 @@ export function NewSimulationDialog({ open, onOpenChange }: { open: boolean; onO
         {(geometries.data || []).map((g) => <button key={g.id} onClick={() => open_(g).catch(toast.error)} className="flex w-full items-center gap-3 rounded-xl border border-line px-3.5 py-2.5 text-left hover:border-accent hover:bg-surface-2">
           <Box size={18} className="text-muted" />
           <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{g.filename}</span>
-            <span className="hint">{g.dimensions.map((d) => d.toPrecision(3)).join(' × ')} m · {g.patches.length} surfaces{g.geometry_fidelity === 'wrapped' ? ' · wrapped' : ''}{g.parent_id ? ' · prepared revision' : ''}</span></span>
+            <span className="hint">{formatSize(g.dimensions, length)} · {g.patches.length} surfaces{FIDELITY[g.geometry_fidelity || ''] || ''}{g.parent_id ? ' · prepared revision' : ''}</span></span>
         </button>)}
       </div>}
     </>}

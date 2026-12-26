@@ -17,10 +17,14 @@ function axisLabel(path: StudyPath, units: Record<string, string>) {
   return unit ? `${parameter.label} (${unit})` : parameter.label;
 }
 
+/** A parameter value in the user's unit, as a number for the chart axis. */
+export function axisNumber(path: StudyPath, value: number, units: Record<string, string>) {
+  const quantity = PARAMETERS.find((p) => p.path === path)?.quantity;
+  return quantity ? toDisplay(quantity, value, units[quantity]) : value;
+}
 function displayValue(path: StudyPath, value: number | string, units: Record<string, string>) {
-  const parameter = PARAMETERS.find((p) => p.path === path);
-  if (typeof value !== 'number' || !parameter?.quantity) return String(value);
-  return significant(toDisplay(parameter.quantity, value, units[parameter.quantity]), 4);
+  if (typeof value !== 'number') return value;
+  return PARAMETERS.find((p) => p.path === path)?.quantity ? significant(axisNumber(path, value, units), 4) : String(value);
 }
 
 const STUDY_STATE: Record<MeshStudyState['state'], string> = {
@@ -57,17 +61,18 @@ const TRIM_STATE: Record<TrimState['state'], string> = {
 
 function TrimCard({ trim }: { trim: TrimState }) {
   const r = trim.result;
+  const unit = usePreferences((s) => s.units.force), force = (n: number) => formatQuantity('force', n, unit, 3);
   return <Card title="Forward-flight trim">
     <p className={trim.state === 'trimmed' ? 'text-sm font-semibold text-success' : trim.state === 'running' || trim.state === 'continue' ? 'text-sm text-ink-2' : 'text-sm font-semibold text-warning'}>{TRIM_STATE[trim.state]}{trim.state === 'stopped' && trim.reason ? ` ${trim.reason}` : ''}</p>
     <div className="overflow-x-auto"><table className="w-full text-sm">
       <thead><tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted"><th className="py-1.5 pr-4">Iteration</th><th className="pr-4">Pitch</th><th className="pr-4">Front / rear thrust per disk</th><th className="pr-4">Drag</th><th className="pr-4">Lift</th><th>Status</th></tr></thead>
       <tbody>{trim.iterations.map((it) => <tr key={it.id} className="border-b border-line last:border-b-0">
         <td className="py-1.5 pr-4">{it.iteration}</td><td className="pr-4 tabular-nums">{significant(it.pitch_deg, 3)}°</td>
-        <td className="pr-4 tabular-nums">{significant(it.front_n, 3)} / {significant(it.rear_n, 3)} N</td>
-        <td className="pr-4 tabular-nums">{it.next ? `${significant(it.next.drag_n, 3)} N` : '—'}</td><td className="pr-4 tabular-nums">{it.next ? `${significant(it.next.lift_n, 3)} N` : '—'}</td>
+        <td className="pr-4 tabular-nums">{force(it.front_n)} / {force(it.rear_n)}</td>
+        <td className="pr-4 tabular-nums">{it.next ? force(it.next.drag_n) : '—'}</td><td className="pr-4 tabular-nums">{it.next ? force(it.next.lift_n) : '—'}</td>
         <td><StatusBadge status={it.status as any} /></td></tr>)}</tbody>
     </table></div>
-    {r && <p className="text-sm">Latest estimate: pitch {significant(r.pitch_deg, 3)}°, total thrust {significant(r.thrust_n, 3)} N, {significant(r.front_n, 3)} N per front disk and {significant(r.rear_n, 3)} N per rear disk{r.pitch_balanced ? '' : ' (the disks cannot cancel the pitching moment with positive thrust)'}.</p>}
+    {r && <p className="text-sm">Latest estimate: pitch {significant(r.pitch_deg, 3)}°, total thrust {force(r.thrust_n)}, {force(r.front_n)} per front disk and {force(r.rear_n)} per rear disk{r.pitch_balanced ? '' : ' (the disks cannot cancel the pitching moment with positive thrust)'}.</p>}
     <p className="hint">{trim.note}</p>
   </Card>;
 }
@@ -99,7 +104,7 @@ export default function BatchPage({ id }: { id: string }) {
     {data.trim && <TrimCard trim={data.trim} />}
     {cd && numericX && cd.points.length > 1 && <Card title={cd.y === 'cd' ? 'Drag coefficient' : 'Drag'}>
       <SeriesChart xLabel={axisLabel(cd.x, units)} yLabel={cd.y === 'cd' ? 'Cd' : UNITS.force[units.force]?.label || 'N'} height={220}
-        series={[{ name: cd.y === 'cd' ? 'Cd' : 'drag', values: cd.points.map((p) => [Number(displayValue(cd.x, p.x, units)),
+        series={[{ name: cd.y === 'cd' ? 'Cd' : 'drag', values: cd.points.map((p) => [axisNumber(cd.x, Number(p.x), units),
           cd.y === 'cd' ? p.y : toDisplay('force', p.y, units.force)] as [number, number]) }]} />
       <p className="hint">Each point is one simulation's averaged result; a line only joins completed members and does not interpolate physics.</p>
     </Card>}

@@ -42,6 +42,7 @@ parser.add_argument('--morph',action='store_true',help='v2: one design box and a
 parser.add_argument('--compressible',choices=['transonic','supersonic'],help='v2: compressible air around the sphere (rhoSimpleFoam at Mach 0.8, rhoCentralFoam at Mach 2), experimental')
 parser.add_argument('--actuator-disks',action='store_true',help='v2: two actuator disks (2 N each) above the sphere in a 2 m/s flow, experimental')
 parser.add_argument('--open-surface',choices=['bridged','leak','flow','sheet'],help='v2: a sphere with a small hole (bridged by the mesh), with a wide one (must fail the leak check, or pass with flow allowed), or an open plate')
+parser.add_argument('--video',action='store_true',help='v2: render and encode one video of each kind the result offers')
 parser.add_argument('--compile-only',action='store_true',help='Validate and write the case without OpenFOAM (any OS)')
 parser.add_argument('--compressible-rotor',action='store_true',help='v2: transonic MRF rotor (the sphere spun to a tip Mach near 0.6 at inflow Mach 0.15), experimental')
 args=parser.parse_args()
@@ -288,7 +289,7 @@ if args.early_stop:
 if args.fo_probe:
     final=max((p for p in root.iterdir() if p.is_dir() and p.name.replace('.','',1).isdigit() and p.name!='0'),key=lambda p:float(p.name))
     written={p.name for p in final.iterdir()}
-    expected={'wallShearStress','Q','vorticity'} | ({'Cp','Cpt'} if s.flow.speed>0 else set()) | ({'L_P'} if s.flow.turbulence!='laminar' else set())
+    expected={'wallShearStress','Q','vorticity'} | ({'Cp'} if s.flow.speed>0 else set()) | ({'Cpt'} if s.flow.speed>0 and s.compressible is None else set()) | ({'L_P'} if s.flow.turbulence!='laminar' else set())
     missing=expected-written
     print('Output fields at',final.name,sorted(written))
     assert not missing,f'function objects did not write: {sorted(missing)} (check keywords on this OpenFOAM release)'
@@ -335,6 +336,16 @@ if v2 and not args.static:
     if any(b.kind in ('wall','moving_wall','rotating_wall') for b in s.boundaries):
         assert any(layer['id']=='surface' for layer in built['layers']),built['missing']
     assert (root/'results/report.pdf').is_file(),'the PDF report was not built'
+    if args.video:
+        from gustsim.jobs import video
+        from gustsim.models import VideoRequest
+        wanted=[{'kind':'slice_sweep','axis':'x'},{'kind':'orbit'},{'kind':'orbit','layer':'streamlines','size':'1080p'}]
+        if args.transient:wanted.append({'kind':'animation'})
+        for body in wanted:video.enqueue(r['id'],VideoRequest(seconds=4,**body))
+        drain_post()
+        for made in video.listing(r['id']):
+            print('Video',made['settings']['kind'],made['settings']['layer'],made['status'],made['bytes'],'bytes',made['error'])
+            assert made['status']=='completed' and made['bytes']>10_000,made
     if args.compressible:
         stacks=[layer for layer in built['layers'] if layer.get('kind')=='section_stack']
         names={array['name'] for layer in stacks for array in layer['arrays']}

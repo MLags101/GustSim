@@ -812,6 +812,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{identifier}/videos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Videos
+         * @description Videos of a run, newest first; `url` is set once the file is ready.
+         */
+        get: operations["list_videos_api_runs__identifier__videos_get"];
+        put?: never;
+        /**
+         * Queue Video
+         * @description Render an MP4 of the packaged result on the post lane. Follow it at /api/jobs/{id}.
+         */
+        post: operations["queue_video_api_runs__identifier__videos_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{identifier}/views": {
         parameters: {
             query?: never;
@@ -1198,6 +1222,27 @@ export interface components {
                 number,
                 number
             ] | null;
+        };
+        /** Camera */
+        Camera: {
+            /** Focal Point */
+            focal_point: [
+                number,
+                number,
+                number
+            ];
+            /** Position */
+            position: [
+                number,
+                number,
+                number
+            ];
+            /** View Up */
+            view_up: [
+                number,
+                number,
+                number
+            ];
         };
         /**
          * Compressible
@@ -2614,6 +2659,45 @@ export interface components {
             overrides?: {
                 [key: string]: number | string;
             };
+        };
+        /**
+         * VideoRequest
+         * @description An MP4 of a packaged result. `layer` is a layer id of the results manifest; an orbit also
+         *     takes 'streamlines' for all horizontal streamlines.
+         */
+        VideoRequest: {
+            /**
+             * Axis
+             * @default x
+             * @enum {string}
+             */
+            axis: "x" | "y" | "z";
+            camera?: components["schemas"]["Camera"] | null;
+            /** Field */
+            field?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "slice_sweep" | "orbit" | "animation";
+            /** Layer */
+            layer?: string | null;
+            /** Range */
+            range?: [
+                number,
+                number
+            ] | null;
+            /**
+             * Seconds
+             * @default 8
+             */
+            seconds: number;
+            /**
+             * Size
+             * @default 720p
+             * @enum {string}
+             */
+            size: "720p" | "1080p";
         };
         /** ViewSpec */
         ViewSpec: {
@@ -4246,6 +4330,72 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_videos_api_runs__identifier__videos_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    queue_video_api_runs__identifier__videos_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VideoRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
