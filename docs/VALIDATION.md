@@ -491,7 +491,7 @@ All of these solved and passed the script's checks: early stop with the function
 | A restored copy of the data volume opened with this version | Schema 6 to 8 with its backup, integrity check ok, all listed simulations open |
 
 - The transient check averaged 2.5 shedding periods and was marked for review, as it should be: five are needed.
-- The data volume lists 281 runs but its `runs` folder has been empty since 2026-11-17, when the stack was not running. Pages of those runs now say that the files are gone. `release/volume-backups/gustsim-data-pre-upgrade-2026-10-09.tar.gz` still holds 93 of them.
+- The data volume lists 281 runs but its `runs` folder has been empty since 2026-11-17, when the stack was not running. Pages of those runs now say that the files are gone.
 
 ### Not done
 
